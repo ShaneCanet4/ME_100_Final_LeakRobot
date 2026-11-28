@@ -1,7 +1,8 @@
 """Robot-side ESP-NOW receiver for motor jogs and scheduled tile paths.
 
 Copy this file, motor_driver.py, and motor_test_protocol.py to the robot ESP32
-root (the host-side source for each is in this esp32 folder).
+root (the host-side source for each is in this esp32 folder). The desktop sends
+measured path calibration to this firmware at run time after its setup popup.
 The MOTOR_TEST path is a short manual jog. Planner paths use a declared tile
 mission followed by one SEG packet at a time; the robot reports DONE only after
 the calibrated time schedule for that segment finishes, and TILE_DONE after
@@ -27,11 +28,12 @@ from motor_test_protocol import (
 WIFI_CHANNEL = 1
 MAX_RADIO_PAYLOAD = 240
 
-# Measure these on the assembled robot, at PATH_DUTY_U16 and the intended load.
+# A desktop calibration transaction fills these values in RAM at run time.
 # A segment acknowledgement means this schedule elapsed; there are no encoders.
 DRIVE_SPEED_MM_S = None
 TURN_RATE_DEG_S = None
-PATH_DUTY_U16 = 19660
+PATH_DUTY_U16 = 49151  # 75% software ceiling, also used by the calibration pulse.
+PATH_TRACK_WIDTH_MM = None
 MAX_PATH_STEP_MS = 8000
 MAX_SEGMENT_DISTANCE_FT = 2.5
 MAX_TILE_SEGMENTS = 300
@@ -159,11 +161,14 @@ def parse_mission_start(text):
 
 
 def path_calibration_error():
-    if DRIVE_SPEED_MM_S is None or TURN_RATE_DEG_S is None:
+    if (DRIVE_SPEED_MM_S is None or TURN_RATE_DEG_S is None
+            or PATH_TRACK_WIDTH_MM is None):
         return "PATH_CALIBRATION_REQUIRED"
-    for value in (DRIVE_SPEED_MM_S, TURN_RATE_DEG_S):
+    for value in (DRIVE_SPEED_MM_S, TURN_RATE_DEG_S, PATH_TRACK_WIDTH_MM):
         if value != value or abs(value) == float("inf") or value <= 0:
             return "PATH_CALIBRATION_INVALID"
+    if DRIVE_SPEED_MM_S > 3000 or TURN_RATE_DEG_S > 720:
+        return "PATH_CALIBRATION_OUT_OF_RANGE"
     if motor_driver is None or not hasattr(motor_driver, "set_motors"):
         return "MOTOR_DRIVER_MISSING"
     if not hasattr(motor_driver, "MAX_DUTY_U16"):
@@ -322,8 +327,36 @@ def parse_move(text, current_pose):
     }
 
 
+def parse_path_config(text):
+    """Read measured speed and geometry supplied by the desktop setup flow."""
+    fields = text.split("|")
+    if len(fields) != 8 or fields[0] != "PATH_CONFIG":
+        raise ValueError("EXPECTED_PATH_CONFIG_FORMAT")
+    token = fields[1]
+    if not token or len(token) > 20 or any(char in token for char in "|\r\n"):
+        raise ValueError("BAD_PATH_CONFIG_TOKEN")
+    speed_mm_s = float(fields[2])
+    track_width_mm = float(fields[3])
+    duty_u16 = int(fields[4])
+    start_x, start_y, start_heading = map(float, fields[5:8])
+    values = (speed_mm_s, track_width_mm, start_x, start_y, start_heading)
+    for value in values:
+        if value != value or abs(value) == float("inf"):
+            raise ValueError("NON_FINITE_PATH_CONFIG")
+    if speed_mm_s <= 0 or speed_mm_s > 3000:
+        raise ValueError("PATH_SPEED_OUT_OF_RANGE")
+    if track_width_mm < 30 or track_width_mm > 1000:
+        raise ValueError("PATH_TRACK_WIDTH_OUT_OF_RANGE")
+    if duty_u16 < 1 or duty_u16 > 49151:
+        raise ValueError("PATH_DUTY_OUT_OF_RANGE")
+    if not 0 <= start_x < 10 or not 0 <= start_y < 10 or not 0 <= start_heading < 360:
+        raise ValueError("BAD_START_POSE")
+    return token, speed_mm_s, track_width_mm, duty_u16, (start_x, start_y, start_heading)
+
+
 def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
     global robot_pose, robot_pose_valid, active_tile_mission, active_path_job
+    global DRIVE_SPEED_MM_S, TURN_RATE_DEG_S, PATH_DUTY_U16, PATH_TRACK_WIDTH_MM
     try:
         text = raw_payload.decode().strip()
     except Exception:
@@ -361,6 +394,31 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
             if text.startswith("MOTOR_TEST|"):
                 robot_pose_valid = False
             handle_motor_test_message(radio, sender_mac, text)
+            return last_done
+
+        if text.startswith("PATH_CONFIG|"):
+            if active_tile_mission is not None or active_motor_test is not None:
+                send_reply(radio, sender_mac, "PATH_CONFIG_ERR|?|MOTION_BUSY")
+                return last_done
+            token = text.split("|", 2)[1] if len(text.split("|")) > 1 else "?"
+            try:
+                token, speed, track, duty, start_pose = parse_path_config(text)
+                turn_rate = (2.0 * speed / track) * (180.0 / math.pi)
+                if turn_rate > 720:
+                    raise ValueError("PATH_TURN_RATE_OUT_OF_RANGE")
+                DRIVE_SPEED_MM_S = speed
+                PATH_TRACK_WIDTH_MM = track
+                TURN_RATE_DEG_S = turn_rate
+                PATH_DUTY_U16 = duty
+                robot_pose = start_pose
+                robot_pose_valid = True
+                send_reply(radio, sender_mac, "PATH_CONFIGURED|%s|%.3f|%.3f|%d|%.2f" % (
+                    token, DRIVE_SPEED_MM_S, TURN_RATE_DEG_S, PATH_DUTY_U16,
+                    PATH_TRACK_WIDTH_MM,
+                ))
+            except Exception as error:
+                reason = str(error).replace("|", "/").replace(" ", "_")
+                send_reply(radio, sender_mac, "PATH_CONFIG_ERR|%s|%s" % (token, reason))
             return last_done
 
         if active_motor_test is not None:

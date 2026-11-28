@@ -216,10 +216,34 @@ run_mode_menu = ttk.Combobox(
     state="readonly", width=26,
 )
 run_mode_menu.grid(row=0, column=11, padx=(0, 6))
+run_mode_menu.bind("<<ComboboxSelected>>", lambda _event: on_run_mode_selected())
 run_mode_button = ttk.Button(
     toolbar, text="Start", command=lambda: start_selected_mode()
 )
 run_mode_button.grid(row=0, column=12)
+local_setup_window = None
+local_setup_status = tk.StringVar(value="Connect the control board to continue.")
+local_setup_start_button = None
+local_setup_port_menu = None
+hardware_setup_window = None
+hardware_setup_port_menu = None
+hardware_setup_status = None
+hardware_setup_radio_button = None
+hardware_setup_pulse_button = None
+hardware_setup_apply_button = None
+hardware_setup_start_button = None
+hardware_setup_distance_var = None
+hardware_setup_track_var = None
+hardware_setup_stage = "closed"
+hardware_setup_radio_verified = False
+hardware_setup_radio_token = None
+hardware_setup_radio_purpose = None
+hardware_calibration_token = None
+hardware_calibration_config_token = None
+hardware_calibration_elapsed_ms = None
+next_calibration_id = 1
+CALIBRATION_DUTY_U16 = 49151
+CALIBRATION_DURATION_MS = 1500
 
 # Put both visualizations next to each other in one frame/window.
 view_frame = ttk.Frame(window, padding=(10, 0, 10, 0))
@@ -1332,6 +1356,10 @@ def refresh_serial_ports():
     except Exception as error:
         serial_port_map = {}
         serial_port_menu.configure(values=())
+        if local_setup_port_menu is not None and local_setup_port_menu.winfo_exists():
+            local_setup_port_menu.configure(values=())
+        if hardware_setup_port_menu is not None and hardware_setup_port_menu.winfo_exists():
+            hardware_setup_port_menu.configure(values=())
         serial_port_choice.set("")
         serial_status_text.set("Port scan failed: %s" % error)
         return
@@ -1349,6 +1377,10 @@ def refresh_serial_ports():
         serial_port_map[label] = port_info.device
 
     serial_port_menu.configure(values=choices)
+    if local_setup_port_menu is not None and local_setup_port_menu.winfo_exists():
+        local_setup_port_menu.configure(values=choices)
+    if hardware_setup_port_menu is not None and hardware_setup_port_menu.winfo_exists():
+        hardware_setup_port_menu.configure(values=choices)
     matching_choice = next(
         (label for label, device in serial_port_map.items() if device == previous_device),
         None,
@@ -1362,6 +1394,385 @@ def refresh_serial_ports():
 
     if not choices and esp32_link is None:
         serial_status_text.set("No USB serial ports found")
+    update_local_setup_status()
+
+
+def open_local_setup():
+    """Show a guided USB connection flow for the local board test."""
+    global local_setup_window, local_setup_start_button, local_setup_port_menu
+    if local_setup_window is not None and local_setup_window.winfo_exists():
+        local_setup_window.deiconify()
+        local_setup_window.lift()
+        update_local_setup_status()
+        return
+    local_setup_window = tk.Toplevel(window)
+    local_setup_window.title("Connect control board")
+    local_setup_window.resizable(False, False)
+    local_setup_window.transient(window)
+    body = ttk.Frame(local_setup_window, padding=16)
+    body.grid(sticky="nsew")
+    ttk.Label(body, text="Connect the control-board ESP32",
+              font=("TkDefaultFont", 12, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
+    ttk.Label(body, text=("1. Plug in the ESP32 with a USB data cable. Close Thonny or any serial monitor.\n"
+                          "2. Choose its COM port, then click Connect and identify.\n"
+                          "3. Wait for the USB ping confirmation, then click Start local test.\n\n"
+                          "This test runs one tile path and sends short motor pulses."),
+              justify="left", wraplength=440).grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 12))
+    ttk.Label(body, text="Board port:").grid(row=2, column=0, sticky="w")
+    local_setup_port_menu = ttk.Combobox(
+        body, textvariable=serial_port_choice, values=serial_port_menu.cget("values"),
+        state="readonly", width=36,
+    )
+    local_setup_port_menu.grid(row=2, column=1, padx=6)
+    ttk.Button(body, text="Refresh ports", command=refresh_serial_ports).grid(row=2, column=2)
+    ttk.Button(body, text="Connect and identify", command=toggle_serial_connection).grid(
+        row=3, column=0, columnspan=3, sticky="w", pady=10)
+    ttk.Label(body, textvariable=local_setup_status, wraplength=440, justify="left").grid(
+        row=4, column=0, columnspan=3, sticky="w", pady=(0, 10))
+    local_setup_start_button = ttk.Button(body, text="Start local test", command=start_local_from_setup,
+                                          state="disabled")
+    local_setup_start_button.grid(row=5, column=2, sticky="e")
+    ttk.Button(body, text="Close", command=local_setup_window.withdraw).grid(row=5, column=1, sticky="e")
+    refresh_serial_ports()
+    update_local_setup_status()
+    local_setup_window.after(250, poll_local_setup_status)
+
+
+def start_local_from_setup():
+    if not usb_link_ready:
+        update_local_setup_status()
+        return
+    local_setup_window.withdraw()
+    start_selected_mode()
+
+
+def poll_local_setup_status():
+    if local_setup_window is None or not local_setup_window.winfo_exists():
+        return
+    update_local_setup_status()
+    local_setup_window.after(250, poll_local_setup_status)
+
+
+def update_local_setup_status():
+    if local_setup_window is None or not local_setup_window.winfo_exists():
+        return
+    if usb_link_ready:
+        local_setup_status.set("Connected and identified: USB ping passed. Ready to start the local test.")
+        if local_setup_start_button is not None and local_setup_start_button.winfo_exists():
+            local_setup_start_button.configure(state="normal")
+        return
+    message = serial_status_text.get()
+    hints = {
+        "No USB serial ports found": "No serial ports detected. Check that the cable supports data, then click Refresh ports.",
+        "Port scan failed": "Windows could not list serial ports. Reconnect the board and refresh.",
+        "Could not open": "The port could not be opened. Close Thonny or other serial monitors, then disconnect and retry.",
+        "No matching USB PONG": "The port opened, but the board did not answer. Check the COM port and install the project's bridge firmware.",
+        "Select the ESP32 COM port first": "Choose a COM port first. If the list is empty, reconnect the board and refresh.",
+    }
+    local_setup_status.set(next((hint for prefix, hint in hints.items() if message.startswith(prefix)),
+                               message or "Connect the control board to continue."))
+    if local_setup_start_button is not None and local_setup_start_button.winfo_exists():
+        local_setup_start_button.configure(state="disabled")
+
+
+def on_run_mode_selected():
+    """Open the setup window that matches the selected hardware mode."""
+    selected = run_mode_choice.get()
+    if selected == "Robot hardware (ESP-NOW)":
+        open_hardware_setup()
+    elif selected == "Control-board test (local)":
+        open_local_setup()
+
+
+def open_hardware_setup():
+    """Guide the operator through USB, radio, and measured path calibration."""
+    global hardware_setup_window, hardware_setup_port_menu, hardware_setup_status
+    global hardware_setup_radio_button, hardware_setup_pulse_button
+    global hardware_setup_apply_button, hardware_setup_start_button
+    global hardware_setup_distance_var, hardware_setup_track_var
+    global hardware_setup_stage
+    if hardware_mission_id is not None:
+        serial_status_text.set("Wait for the current robot path to finish or stop before opening setup.")
+        return
+    if fake_robot_mode:
+        serial_status_text.set("Disable local motor mode before opening robot hardware setup.")
+        return
+    if hardware_setup_window is not None and hardware_setup_window.winfo_exists():
+        hardware_setup_window.deiconify()
+        hardware_setup_window.lift()
+        update_hardware_setup_controls()
+        return
+
+    hardware_setup_window = tk.Toplevel(window)
+    hardware_setup_window.title("Connect and calibrate robot")
+    hardware_setup_window.resizable(False, False)
+    hardware_setup_window.transient(window)
+    hardware_setup_window.protocol("WM_DELETE_WINDOW", hardware_setup_window.withdraw)
+    body = ttk.Frame(hardware_setup_window, padding=16)
+    body.grid(sticky="nsew")
+    ttk.Label(body, text="Robot hardware setup",
+              font=("TkDefaultFont", 12, "bold")).grid(
+                  row=0, column=0, columnspan=4, sticky="w")
+    instructions = (
+        "1. Connect both ESP32 boards, with the robot on a clear, level path. "
+        "Close Thonny or other serial monitors.\n"
+        "2. Select the main-control USB port and verify USB, then verify the ESP-NOW link.\n"
+        "3. Run one 1.5 second straight calibration pulse at 75% PWM. Measure how far "
+        "the same point on the robot's front moved.\n"
+        "4. Enter that distance and the wheel-center spacing. Return the robot to the "
+        "map's marked start before applying calibration.\n\n"
+        "The calibration pulse moves the real robot. Keep a clear path and physical "
+        "access to motor power. It is not an emergency stop."
+    )
+    ttk.Label(body, text=instructions, wraplength=560, justify="left").grid(
+        row=1, column=0, columnspan=4, sticky="w", pady=(8, 12))
+    ttk.Label(body, text="Main-control COM port:").grid(row=2, column=0, sticky="w")
+    hardware_setup_port_menu = ttk.Combobox(
+        body, textvariable=serial_port_choice, values=serial_port_menu.cget("values"),
+        state="readonly", width=38,
+    )
+    hardware_setup_port_menu.grid(row=2, column=1, padx=6, sticky="w")
+    ttk.Button(body, text="Refresh", command=refresh_serial_ports).grid(row=2, column=2)
+    ttk.Button(body, text="Connect + identify", command=toggle_serial_connection).grid(
+        row=2, column=3, padx=(6, 0))
+
+    hardware_setup_status = tk.StringVar(
+        value="Connect the main-control ESP32; the robot ESP32 must be powered and configured.")
+    ttk.Label(body, textvariable=hardware_setup_status, wraplength=560,
+              justify="left").grid(row=3, column=0, columnspan=4, sticky="w", pady=10)
+    hardware_setup_radio_button = ttk.Button(
+        body, text="Verify robot radio connection", command=request_hardware_setup_radio)
+    hardware_setup_radio_button.grid(row=4, column=0, sticky="w", pady=(0, 8))
+
+    calibration_frame = ttk.LabelFrame(
+        body, text="Measure drive speed at the 75% PWM limit", padding=8)
+    calibration_frame.grid(row=5, column=0, columnspan=4, sticky="ew", pady=4)
+    ttk.Label(
+        calibration_frame,
+        text=("One forward pulse on both motors: 49151/65535 duty (75%) for 1500 ms. "
+              "Enter positive travel only if the robot moved forward; fix direction inversion if it moved backward."),
+        wraplength=530,
+    ).grid(row=0, column=0, columnspan=4, sticky="w")
+    hardware_setup_pulse_button = ttk.Button(
+        calibration_frame, text="Run 75% drive calibration pulse",
+        command=run_drive_calibration_pulse,
+    )
+    hardware_setup_pulse_button.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 8))
+    ttk.Label(calibration_frame, text="Measured front-point travel (cm):").grid(
+        row=2, column=0, sticky="w")
+    hardware_setup_distance_var = tk.StringVar()
+    ttk.Entry(calibration_frame, textvariable=hardware_setup_distance_var, width=12).grid(
+        row=2, column=1, padx=(6, 18), sticky="w")
+    ttk.Label(calibration_frame, text="Wheel-center spacing (cm):").grid(
+        row=2, column=2, sticky="w")
+    hardware_setup_track_var = tk.StringVar()
+    ttk.Entry(calibration_frame, textvariable=hardware_setup_track_var, width=12).grid(
+        row=2, column=3, padx=(6, 0), sticky="w")
+    hardware_setup_apply_button = ttk.Button(
+        calibration_frame, text="Calculate and send calibration",
+        command=apply_drive_calibration,
+    )
+    hardware_setup_apply_button.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
+
+    hardware_setup_start_button = ttk.Button(
+        body, text="Start robot search", command=begin_hardware_search)
+    hardware_setup_start_button.grid(row=6, column=3, sticky="e", pady=(10, 0))
+    ttk.Button(body, text="View serial token log", command=open_robot_control).grid(
+        row=6, column=0, sticky="w", pady=(10, 0))
+    if hardware_setup_stage == "closed":
+        hardware_setup_stage = "connect_usb"
+    if usb_link_ready and hardware_setup_stage == "connect_usb":
+        hardware_setup_stage = "usb_verified"
+        hardware_setup_status.set(
+            "USB link verified. Click Verify robot radio connection to check the second ESP32.")
+    elif not usb_link_ready and hardware_setup_stage == "usb_verified":
+        hardware_setup_stage = "connect_usb"
+        hardware_setup_status.set("Connect the main-control ESP32; the robot ESP32 must be powered and configured.")
+    refresh_serial_ports()
+    update_hardware_setup_controls()
+
+
+def update_hardware_setup_controls():
+    if hardware_setup_window is None or not hardware_setup_window.winfo_exists():
+        return
+    busy = hardware_setup_stage in ("checking_radio", "pulse_running", "configuring", "validating")
+    if hardware_setup_radio_button is not None:
+        hardware_setup_radio_button.configure(
+            state="normal" if usb_link_ready and not busy
+            and (not hardware_setup_radio_verified or hardware_setup_stage == "radio_error")
+            else "disabled")
+    if hardware_setup_pulse_button is not None:
+        hardware_setup_pulse_button.configure(
+            state="normal" if hardware_setup_stage in ("needs_calibration", "measure", "ready", "pulse_error")
+            and active_motor_test_token is None else "disabled")
+    if hardware_setup_apply_button is not None:
+        hardware_setup_apply_button.configure(
+            state="normal" if hardware_setup_stage == "measure" else "disabled")
+    if hardware_setup_start_button is not None:
+        hardware_setup_start_button.configure(
+            state="normal" if hardware_radio_ready and hardware_setup_stage == "ready"
+            else "disabled")
+
+
+def request_hardware_setup_radio(purpose="connect"):
+    """Verify the USB-to-bridge and bridge-to-robot communication path."""
+    global next_robot_ping_id, hardware_setup_radio_token, hardware_setup_radio_purpose
+    global hardware_setup_stage
+    if esp32_link is None or not usb_link_ready:
+        hardware_setup_status.set("USB identification must pass before checking robot radio.")
+        return
+    token = "SETUP%04d" % next_robot_ping_id
+    next_robot_ping_id += 1
+    hardware_setup_radio_token = token
+    hardware_setup_radio_purpose = purpose
+    hardware_setup_stage = "checking_radio"
+    pending_robot_ping_tokens.add(token)
+    if not send_esp32_line(make_robot_radio_ping_message(token)):
+        pending_robot_ping_tokens.discard(token)
+        hardware_setup_stage = "radio_error"
+        hardware_setup_status.set("Could not send radio check through the main-control board.")
+        update_hardware_setup_controls()
+        return
+    hardware_setup_status.set("USB passed; waiting for the robot ESP32 radio reply.")
+    update_hardware_setup_controls()
+
+    def timeout():
+        global hardware_setup_radio_token, hardware_setup_stage
+        if hardware_setup_radio_token == token and token in pending_robot_ping_tokens:
+            pending_robot_ping_tokens.discard(token)
+            hardware_setup_radio_token = None
+            hardware_setup_stage = "radio_error"
+            hardware_setup_status.set(
+                "No matching robot reply. Check robot power, shared Wi-Fi channel, and the robot MAC in main-control firmware.")
+            update_hardware_setup_controls()
+    window.after(3000, timeout)
+
+
+def run_drive_calibration_pulse():
+    """Move both robot wheels forward at the maximum permitted PWM duty."""
+    global next_calibration_id, hardware_calibration_token
+    global active_motor_test_token, hardware_setup_stage, hardware_radio_ready
+    if not usb_link_ready or not hardware_setup_radio_verified:
+        hardware_setup_status.set("Verify both board connections before sending a motor pulse.")
+        return
+    if active_motor_test_token is not None or hardware_mission_id is not None:
+        hardware_setup_status.set("Wait for the active motor command or path to stop first.")
+        return
+    if not messagebox.askyesno(
+            "Robot will move",
+            "This sends both motors forward at 75% PWM for 1.5 seconds. "
+            "Place the robot on a clear, level path and keep the motor-power disconnect reachable.",
+            parent=hardware_setup_window):
+        return
+    token = "CAL%04d" % next_calibration_id
+    next_calibration_id += 1
+    try:
+        command = make_motor_test_message(
+            token, 1, 1, CALIBRATION_DUTY_U16, CALIBRATION_DURATION_MS)
+    except Exception as error:
+        hardware_setup_status.set("Calibration pulse could not be prepared: %s" % error)
+        return
+    if not send_esp32_line(command):
+        hardware_setup_status.set("Could not send the calibration pulse.")
+        return
+    hardware_calibration_token = token
+    active_motor_test_token = token
+    pending_motor_test_tokens.add(token)
+    hardware_setup_stage = "pulse_running"
+    hardware_radio_ready = False
+    hardware_setup_status.set(
+        "Calibration pulse sent at 75% PWM. Keep clear and measure the robot only after MOTOR_TEST_DONE.")
+    update_hardware_setup_controls()
+    window.after(CALIBRATION_DURATION_MS + 2500, hardware_calibration_timeout, token)
+
+
+def hardware_calibration_timeout(token):
+    global active_motor_test_token, hardware_setup_stage
+    if active_motor_test_token != token:
+        return
+    send_esp32_line(make_motor_stop_message(token))
+    hardware_setup_stage = "pulse_error"
+    hardware_setup_status.set(
+        "No timed completion reply; STOP was sent. Check the robot and motor power before continuing.")
+    update_hardware_setup_controls()
+
+
+def apply_drive_calibration():
+    """Convert measured travel to speed and send the runtime path settings."""
+    global hardware_calibration_config_token, hardware_setup_stage, hardware_radio_ready
+    if hardware_calibration_elapsed_ms is None or hardware_calibration_elapsed_ms <= 0:
+        hardware_setup_status.set("Wait for the pulse's MOTOR_TEST_DONE elapsed-time reply first.")
+        return
+    try:
+        distance_cm = float(hardware_setup_distance_var.get())
+        track_cm = float(hardware_setup_track_var.get())
+        if not math.isfinite(distance_cm) or distance_cm <= 0:
+            raise ValueError("Measured travel must be a positive number of centimetres.")
+        if not math.isfinite(track_cm) or track_cm <= 0:
+            raise ValueError("Wheel-center spacing must be a positive number of centimetres.")
+        speed_mm_s = distance_cm * 10.0 / (hardware_calibration_elapsed_ms / 1000.0)
+        track_mm = track_cm * 10.0
+        if not 30 <= track_mm <= 1000:
+            raise ValueError("Wheel-center spacing must be between 3 and 100 cm.")
+        turn_rate_deg_s = (2.0 * speed_mm_s / track_mm) * (180.0 / math.pi)
+        if speed_mm_s > 3000 or turn_rate_deg_s > 720:
+            raise ValueError("Result is outside the allowed calibration range; recheck units and measurements.")
+    except (TypeError, ValueError) as error:
+        hardware_setup_status.set("Calibration input error: %s" % error)
+        return
+
+    if not messagebox.askyesno(
+            "Confirm robot start pose",
+            "The calibration moved the robot. Return it to the desktop map's marked start "
+            "position and heading, then confirm. The app will set that pose on the robot.",
+            parent=hardware_setup_window):
+        return
+    token = "PCFG%04d" % next_calibration_id
+    start_heading = math.degrees(robot_heading) % 360.0
+    command = "PATH_CONFIG|%s|%.3f|%.3f|%d|%.4f|%.4f|%.2f" % (
+        token, speed_mm_s, track_mm, CALIBRATION_DUTY_U16,
+        robot_column, robot_row, start_heading,
+    )
+    if not send_esp32_line(command):
+        hardware_setup_status.set("Could not send the measured calibration to the robot.")
+        return
+    hardware_calibration_config_token = token
+    hardware_setup_stage = "configuring"
+    hardware_radio_ready = False
+    hardware_setup_status.set(
+        "Measured %.1f mm/s; estimated turn rate %.1f deg/s. Waiting for robot to accept configuration." % (
+            speed_mm_s, turn_rate_deg_s))
+    update_hardware_setup_controls()
+
+    def config_timeout(expected_token):
+        global hardware_calibration_config_token, hardware_setup_stage
+        if (hardware_calibration_config_token == expected_token
+                and hardware_setup_stage == "configuring"):
+            hardware_calibration_config_token = None
+            hardware_setup_stage = "measure"
+            hardware_setup_status.set(
+                "No robot calibration acknowledgement. Check the robot firmware and radio, then retry.")
+            update_hardware_setup_controls()
+    window.after(3000, config_timeout, token)
+
+
+def begin_hardware_search():
+    """Begin a planned hardware mission after both links and calibration pass."""
+    global run_mode, paused
+    if not hardware_radio_ready or hardware_setup_stage != "ready":
+        hardware_setup_status.set("Complete both connection checks and calibration before starting.")
+        return
+    if (run_mode is not None and run_mode != "hardware"
+            and (grid.order or abs(robot_row - 0.5) > 1e-6
+                 or abs(robot_column - 0.5) > 1e-6)):
+        hardware_setup_status.set(
+            "Reset the map and return the physical robot to its known start pose before changing to hardware mode.")
+        return
+    run_mode = "hardware"
+    paused = True
+    if hardware_setup_window is not None:
+        hardware_setup_window.withdraw()
+    start_hardware_path()
 
 
 def monitor_serial_port_changes():
@@ -1383,6 +1794,7 @@ def monitor_serial_port_changes():
 def toggle_serial_connection():
     """Connect to or disconnect from the selected USB serial port."""
     global esp32_link, usb_link_ready, hardware_radio_ready
+    global hardware_setup_radio_verified, hardware_setup_stage
     if esp32_link is not None:
         if hardware_mission_id is not None:
             stop_hardware_mission("USB disconnected; robot mission stopped")
@@ -1390,9 +1802,14 @@ def toggle_serial_connection():
         esp32_link = None
         usb_link_ready = False
         hardware_radio_ready = False
+        hardware_setup_radio_verified = False
+        hardware_setup_stage = "connect_usb"
         pending_ping_tokens.clear()
         serial_connect_button.configure(text="Connect + identify")
         serial_status_text.set("Disconnected")
+        if hardware_setup_status is not None:
+            hardware_setup_status.set("USB link disconnected. Reconnect the main-control board before continuing.")
+            update_hardware_setup_controls()
         append_serial_log("USB serial disconnected")
         return
 
@@ -1406,13 +1823,19 @@ def toggle_serial_connection():
         esp32_link = SerialLink(port)
         usb_link_ready = False
         hardware_radio_ready = False
+        hardware_setup_radio_verified = False
         serial_connect_button.configure(text="Disconnect")
         serial_status_text.set("Connected to %s; waiting for board…" % port)
+        if hardware_setup_status is not None:
+            hardware_setup_status.set("USB port opened; waiting for the matching PONG token.")
         append_serial_log("Opening %s" % port)
         window.after(1200, send_connection_ping)
     except Exception as error:
         esp32_link = None
         serial_status_text.set("Could not open %s: %s" % (port, error))
+        if hardware_setup_status is not None:
+            hardware_setup_status.set(
+                "Could not open %s: %s. Close Thonny or other serial monitors and retry." % (port, error))
 
 
 def send_connection_ping():
@@ -1431,6 +1854,10 @@ def send_connection_ping():
             if token in pending_ping_tokens:
                 pending_ping_tokens.discard(token)
                 serial_status_text.set("No matching USB PONG; check the selected port and bridge firmware")
+                if hardware_setup_status is not None:
+                    hardware_setup_status.set(
+                        "No matching USB PONG. Check the COM port, cable, and main-control firmware.")
+                    update_hardware_setup_controls()
                 if hardware_preflight_stage == "usb":
                     run_mode_button.configure(text="Retry link check", state="normal")
 
@@ -1442,6 +1869,9 @@ def start_selected_mode():
     global run_mode, paused, hardware_preflight_stage, hardware_preflight_token
     global next_robot_ping_id, hardware_radio_ready, local_control_ready
     selected = run_mode_choice.get()
+    if selected == "Robot hardware (ESP-NOW)" and fake_robot_mode:
+        serial_status_text.set("Disable local motor mode before opening robot hardware setup.")
+        return
     if hardware_mission_id is not None:
         serial_status_text.set("Wait for the active robot tile to finish before changing modes")
         return
@@ -1456,6 +1886,9 @@ def start_selected_mode():
         serial_status_text.set(
             "Reset the map and return the robot to its known start pose before changing run modes"
         )
+        return
+    if selected == "Robot hardware (ESP-NOW)":
+        open_hardware_setup()
         return
     if selected == "Simulation":
         if hardware_preflight_token is not None:
@@ -1738,6 +2171,9 @@ def handle_robot_radio_event(line):
     global active_motor_test_token
     global hardware_radio_ready, hardware_preflight_stage, hardware_preflight_token
     global hardware_waiting_sequence, hardware_waiting_ready, hardware_waiting_tile_done
+    global hardware_setup_radio_token, hardware_setup_radio_verified, hardware_setup_stage
+    global hardware_calibration_elapsed_ms, hardware_calibration_token
+    global hardware_calibration_config_token
     fields = line.split("|", 2)
     if len(fields) < 3 or fields[0] != "RX":
         return
@@ -1746,6 +2182,42 @@ def handle_robot_radio_event(line):
 
     if kind == "RADIO_PONG" and len(robot_fields) >= 2:
         token = robot_fields[1]
+        if token == hardware_setup_radio_token:
+            pending_robot_ping_tokens.discard(token)
+            hardware_setup_radio_token = None
+            hardware_setup_radio_verified = True
+            path_status = robot_fields[2] if len(robot_fields) >= 3 else "PATH_STATUS_UNKNOWN"
+            pose_status = robot_fields[3] if len(robot_fields) >= 4 else "POSE_STATUS_UNKNOWN"
+            pose_matches = False
+            if path_status == "PATH_READY" and pose_status == "POSE_VALID" and len(robot_fields) >= 7:
+                try:
+                    remote_x = float(robot_fields[4])
+                    remote_y = float(robot_fields[5])
+                    remote_heading = float(robot_fields[6])
+                    heading_error = (
+                        remote_heading - math.degrees(robot_heading) + 180
+                    ) % 360 - 180
+                    pose_matches = (
+                        all(math.isfinite(value) for value in (remote_x, remote_y, remote_heading))
+                        and abs(remote_x - robot_column) <= 0.02
+                        and abs(remote_y - robot_row) <= 0.02
+                        and abs(heading_error) <= 0.5
+                    )
+                except ValueError:
+                    pose_matches = False
+            hardware_radio_ready = path_status == "PATH_READY" and pose_matches
+            if hardware_radio_ready:
+                hardware_setup_stage = "ready"
+                hardware_setup_status.set(
+                    "USB and robot radio are verified. Existing 75% calibration and start pose are valid; start when ready.")
+            else:
+                hardware_setup_stage = "needs_calibration"
+                hardware_setup_status.set(
+                    "Robot radio is verified (%s, %s). Run the measured 75% drive calibration, then restore the robot to the marked start pose." % (
+                        path_status, pose_status))
+            update_hardware_setup_controls()
+            append_serial_log("Robot setup radio check passed: %s, %s" % (path_status, pose_status))
+            return
         if token in pending_robot_ping_tokens:
             pending_robot_ping_tokens.discard(token)
             path_status = robot_fields[2] if len(robot_fields) >= 3 else "PATH_STATUS_UNKNOWN"
@@ -1813,6 +2285,22 @@ def handle_robot_radio_event(line):
         if active_motor_test_token == token:
             active_motor_test_token = None
         detail = robot_fields[2] if len(robot_fields) >= 3 else ""
+        if token == hardware_calibration_token:
+            if kind == "MOTOR_TEST_DONE":
+                try:
+                    hardware_calibration_elapsed_ms = int(detail)
+                    if hardware_calibration_elapsed_ms <= 0:
+                        raise ValueError("non-positive elapsed time")
+                    hardware_setup_stage = "measure"
+                    hardware_setup_status.set(
+                        "Pulse completed in %d ms. Measure the same front point's straight-line travel, enter it with wheel-center spacing, then apply." % hardware_calibration_elapsed_ms)
+                except ValueError:
+                    hardware_setup_stage = "pulse_error"
+                    hardware_setup_status.set("Robot returned an invalid calibration elapsed time.")
+            else:
+                hardware_setup_stage = "pulse_error"
+                hardware_setup_status.set("Calibration pulse failed: %s" % detail)
+            update_hardware_setup_controls()
         if kind == "MOTOR_TEST_DONE":
             message = "%s timed jog ended; visually inspect motion (no wheel feedback)." % (
                 "Local" if is_local else "Robot"
@@ -1824,6 +2312,25 @@ def handle_robot_radio_event(line):
         if motor_test_status_text is not None:
             motor_test_status_text.set(message)
         append_serial_log("Robot %s for %s %s" % (kind, token, detail))
+        return
+
+    if kind == "PATH_CONFIGURED" and len(robot_fields) >= 2:
+        token = robot_fields[1]
+        if token != hardware_calibration_config_token:
+            append_serial_log("Ignored unmatched PATH_CONFIGURED: " + fields[2])
+            return
+        hardware_calibration_config_token = None
+        append_serial_log("Robot accepted measured speed, track width, PWM, and start pose")
+        hardware_setup_status.set("Robot accepted the calibration. Verifying calibrated path and start pose.")
+        request_hardware_setup_radio("validate")
+        return
+    if kind == "PATH_CONFIG_ERR":
+        hardware_calibration_config_token = None
+        hardware_setup_stage = "measure"
+        reason = robot_fields[2] if len(robot_fields) >= 3 else "UNKNOWN"
+        hardware_setup_status.set("Robot rejected calibration: %s" % reason)
+        update_hardware_setup_controls()
+        append_serial_log("Robot rejected path calibration: " + "|".join(robot_fields[1:]))
         return
 
     if kind == "RECEIVED" and len(robot_fields) >= 3:
@@ -2004,6 +2511,7 @@ def poll_serial_events():
     global fake_robot_mode, fake_robot_mode_pending
     global usb_link_ready, hardware_preflight_stage, hardware_radio_ready
     global local_control_ready
+    global hardware_setup_radio_verified, hardware_setup_stage
     if esp32_link is not None:
         while True:
             try:
@@ -2017,6 +2525,8 @@ def poll_serial_events():
                 usb_link_ready = False
                 hardware_radio_ready = False
                 local_control_ready = False
+                hardware_setup_radio_verified = False
+                hardware_setup_stage = "connect_usb"
                 if fake_mode_button_text is not None:
                     fake_mode_button_text.set("Enable local motor mode")
                 serial_status_text.set("Connected to %s; board ready" % esp32_link.port)
@@ -2026,6 +2536,12 @@ def poll_serial_events():
                     pending_ping_tokens.discard(token)
                     usb_link_ready = True
                     serial_status_text.set("ESP32 identified; USB ping passed")
+                    if hardware_setup_window is not None and hardware_setup_window.winfo_exists():
+                        if hardware_setup_stage in ("connect_usb", "radio_error"):
+                            hardware_setup_stage = "usb_verified"
+                            hardware_setup_status.set(
+                                "USB link verified. Click Verify robot radio connection to check the second ESP32.")
+                        update_hardware_setup_controls()
                     if hardware_preflight_stage == "usb":
                         if run_mode == "local_test":
                             if fake_robot_mode:

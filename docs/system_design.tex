@@ -54,7 +54,7 @@ This is the living system-architecture document for DCLAR. It describes the desi
 
 The student is the system designer and engineering decision-maker. The student supplied the project goal and requirements, chose the mechanical and system-level constraints, described desired behavior, reviewed results, and directed revisions. Examples of student-led decisions include separating map routing from tile coverage, using the stated robot footprint to set nominal coverage spacing, selecting a desktop-to-ESP32 communication path, and requesting capabilities such as debugging USB communication, sending planned motion segments, and adding interface features. The local motor-jog mode and Control-board test (local) run mode were student-directed features: they provide a way to bench-check motor outputs and demonstrate the full tile-confirmation UI from the main-control board when the separate robot board is unavailable.
 
-AI served as an implementation assistant in a role similar to a junior software engineer working from a mechanical engineer's requirements. The student translated engineering needs into software direction; AI helped turn that direction into code and documentation, refined interfaces, and iterated on issues identified during review. For example, the student directed the use of PySerial for the computer-to-board connection, pipe-delimited text packets built with Python f-strings, and an ESP32-to-ESP32 ESP-NOW bridge. AI assistance helped implement and debug those paths and add supporting controls and protocol behavior. The student remains responsible for the design choices, checking that the implementation matches the intended robot, and validating it against measured hardware. AI-generated code or calculations are not evidence of calibration or physical validation.
+AI served as an implementation assistant in a role similar to a junior software engineer working from a mechanical engineer's requirements. The student translated engineering needs into software direction; AI helped turn that direction into code and documentation, refined interfaces, and iterated on issues identified during review. For example, the student directed the use of PySerial for the computer-to-board connection, pipe-delimited text packets built with Python f-strings, and an ESP32-to-ESP32 ESP-NOW bridge. AI assistance helped implement and debug those paths and add supporting controls and protocol behavior. In this update, the student selected the 75 percent PWM calibration pulse, the physical travel measurement, and the constant-average-speed model; AI implemented the popup, calculations, runtime configuration packets, firmware validation, and accompanying explanation. The student remains responsible for the product design choices, checking that the implementation matches the intended robot, and validating it against measured hardware. AI-generated code or calculations are not evidence of calibration or physical validation.
 
 The table records design and implementation ownership at the feature level. ``Student-led'' identifies the source of requirements and engineering intent; ``AI-assisted'' identifies implementation or refinement performed with AI under that direction. Both can apply to one feature.
 
@@ -67,9 +67,9 @@ Grid routing and target selection & Student-led planning requirements; AI-assist
 Within-tile coverage & Student-led footprint and coverage intent; AI-assisted waypoint implementation & Implemented in \texttt{search.py}; nominal footprint swath is an approximation, not a sensor measurement.\\
 Desktop GUI and mission coordination & Student-directed workflow and requested features; AI-assisted implementation and debugging & Implemented in \texttt{main.py}; visualization and simulation are software behavior.\\
 USB serial protocol & Student selected PySerial and line-oriented packet approach; AI-assisted formatting, connection, and debugging & Implemented in \texttt{serial\_link.py} and \texttt{serial\_protocol.py}; operation depends on the correct board, port, and firmware.\\
-ESP32 radio bridge and display & Student-directed ESP-NOW link and status-display requirements; AI-assisted firmware and integration & Firmware is present; board/channel/MAC setup and hardware checks are required.\\
-Robot segment and motion timing & Student-directed motion interface and open-loop motor-control concept & Tile manifests, sequenced segments, bounded calibrated timing, and matching tile-completion protocol are implemented; physical calibration and validation remain required.\\
-Motor control, localization, leak sensing & Student-led open-loop PWM and timed-motion concept; AI-assisted implementation and documentation & Bounded manual jogs and timed path execution are implemented in source. Hardware calibration, localization, and leak sensing remain future work.\\
+ESP32 radio bridge and display & Student-directed choice to use a main-control bridge and ESP-NOW; AI-assisted firmware and integration & Firmware is present; board/channel/MAC setup and hardware checks are required.\\
+Robot segment and motion timing & Student-selected open-loop PWM concept, maximum duty, and calibration workflow; AI-assisted implementation of timing, geometry, packets, and explanation & The popup measures average drive speed at 75 percent PWM, derives an ideal turn rate from measured wheel track, and sends runtime calibration. Physical repeatability and arrival accuracy remain unvalidated.\\
+Motor control, localization, leak sensing & Student-led open-loop PWM and timed-motion concept; AI-assisted implementation and documentation & Bounded manual jogs and a measured runtime speed calibration are implemented. Physical localization and leak sensing remain future work; motor calibration needs repeated hardware validation.\\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -261,21 +261,21 @@ V_{\mathrm{motor,avg}}\approx qV_{\mathrm{battery}}.
 \]
 This is an approximation: driver voltage drops, battery sag, motor load, and friction affect actual speed. PWM controls the motor driver's switching; it does not directly encode a distance. The TI DRV8876N datasheet illustrates the general separation between PWM/direction control inputs and the motor supply (it is not a selected DCLAR component; \href{https://www.ti.com/lit/ds/symlink/drv8876n.pdf}{datasheet}). The ESP32 can generate PWM waveforms with its LEDC peripheral (\href{https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/peripherals/ledc.html}{Espressif documentation}); exact pins and settings depend on the firmware and bridge selected.
 
-Because the robot has no wheel sensors, run time must be estimated from measured open-loop speed. For a straight drive, first measure the robot's average linear speed $v_{\mathrm{cal}}(q)$ at the chosen duty ratio, battery condition, and floor surface. Then estimate the motor-on time as
-\[
-T_{\mathrm{drive}}=\frac{d}{v_{\mathrm{cal}}(q)}.
-\]
-For a pivot, measure the average angular speed $\omega_{\mathrm{cal}}(q)$ and estimate
-\[
-T_{\mathrm{pivot}}=\frac{|\theta|}{\omega_{\mathrm{cal}}(q)}.
-\]
-Under the ideal equal-wheel-speed model, the same pivot estimate can be written $T_{\mathrm{pivot}}=b|\theta|/(2v_{\mathrm{wheel}})$, where $v_{\mathrm{wheel}}$ is the measured speed of either wheel. In practice, calibration on the assembled robot is needed; the theoretical equations alone do not account for battery condition, uneven floor, payload, friction, or motor variation.
+Because the robot has no wheel sensors, the firmware cannot correct itself from measured wheel rotation. It estimates how long to run the motors using one average straight-line speed measured on the assembled robot. In the Robot hardware setup popup, the main-control ESP32 first confirms USB communication with the computer and the robot ESP32 then confirms radio communication with the bridge. These checks use matching request tokens so an old or unrelated reply cannot satisfy the current step. The radio ping is only a communication check; it does not energize the motors.
 
-For example, if a test at the chosen PWM setting measures a straight speed of $0.20\,\mathrm{m/s}$, a $0.5\,\mathrm{ft}$ command ($0.1524\,\mathrm{m}$) gives
+After connection checks, the operator explicitly starts a bounded calibration movement. Both motors run forward at the firmware's maximum allowed PWM duty, 75 percent, for 1500 ms. PWM (pulse-width modulation) switches the motor driver's enable signal rapidly; a 75 percent duty means the signal is on for 75 percent of each switching period. The operator measures the distance travelled by the same point on the robot front, enters that distance in centimetres, and enters wheel track: the distance between left and right wheel centre lines. The reported elapsed time comes from the robot's \texttt{MOTOR\_TEST\_DONE} reply. The app calculates average speed in millimetres per second:
 \[
-T_{\mathrm{drive}}=\frac{0.1524}{0.20}=0.762\,\mathrm{s}.
+v=\frac{10d_{\mathrm{cm}}}{t_{\mathrm{ms}}/1000}.
 \]
-This is only an example calculation. The speed value must be measured on the actual robot. If the battery weakens or the floor/load changes, the same 0.762-second command may travel a different distance.
+The factor 10 converts centimetres to millimetres. For example, 30 cm in 1500 ms gives $300/1.5=200\,\mathrm{mm/s}$.
+
+The robot uses a differential-drive model. In a straight path, its two wheels are assumed to have the same speed $v$. In an in-place turn, one wheel moves forward and the other backward. If $b$ is the wheel track in millimetres, the estimated angular speed is
+\[
+\omega_{\mathrm{deg/s}}=\frac{2v}{b}\frac{180}{\pi}.
+\]
+The factor $2v/b$ is the angular rate in radians per second; multiplying by $180/\pi$ converts radians to degrees. The path executor estimates durations using $T_{\mathrm{drive}}=d/v$ for distance $d$ and $T_{\mathrm{pivot}}=|\theta|/\omega$ for turn angle $\theta$. As an example, a 0.5 ft straight segment is 152.4 mm; at 200 mm/s, its estimated motor-on time is $152.4/200=0.762$ seconds.
+
+These values describe average motion during the calibration pulse, not a motor law. Real speed is not perfectly constant: startup time, battery voltage, motor-driver losses, floor friction, payload, wheel slip, and differences between motors all matter. A single measurement gives a rough first estimate. Repeated trials at the same supply and surface should be recorded before relying on paths. The user must return the robot to the map's marked starting pose after the pulse. The app sends the measured speed, track width, 75 percent duty, and that confirmed start pose to the robot in a \texttt{PATH\_CONFIG} message. The robot stores these values in RAM, replies \texttt{PATH\_CONFIGURED}, and the app repeats the radio check. A robot reset clears this runtime calibration, so the setup and measurement must be repeated after reboot.
 
 \subsection{What the Motor-Voltage Model Means}
 
@@ -291,7 +291,7 @@ A nominal $9\,\mathrm{V}$ battery is only suitable if its output can support the
 
 The intended robot design has no wheel-motion sensors. After a timed command, the controller can know only that it issued the command for the scheduled duration; it cannot confirm the robot's actual position, detect a stalled wheel, or correct a turn that came up short. Wheel slip, startup delay, battery sag, friction, and small motor differences cause accumulated position error. The map's robot position is therefore a commanded estimate, not a measured pose. The GUI's simulated proximity and leak behavior are not physical sensing.
 
-The computer-generated path has a tile transaction protocol. The desktop chooses the next tile and the zigzag or circle-spiral coverage pattern, then converts each waypoint into a pivot-and-drive segment in global feet and degrees. The robot has a bounded scheduled-time executor for those segments, but its drive speed and turn-rate calibration start unset. The current robot firmware therefore refuses path-ready status until those measured values and a usable motor driver are configured. A separate bounded \texttt{MOTOR\_TEST} command remains available for individual motor jogs. A segment or tile completion reply confirms only that the firmware's schedule ran and stopped; it does not establish actual wheel motion or location.
+The computer-generated path has a tile transaction protocol. The desktop chooses the next tile and the zigzag or circle-spiral coverage pattern, then converts each waypoint into a pivot-and-drive segment in global feet and degrees. The robot has a bounded scheduled-time executor for those segments. The Robot hardware popup measures and sends temporary drive speed, wheel track, PWM duty, and the operator-confirmed start pose. A separate bounded \texttt{MOTOR\_TEST} command remains available for individual motor jogs and the calibration pulse. A segment or tile completion reply confirms only that the firmware's schedule ran and stopped; it does not establish actual wheel motion or location.
 
 \section{Hardware Communication and Execution}
 
@@ -299,16 +299,20 @@ The desktop connects to the main-control ESP32 over USB serial. In normal mode, 
 
 \subsection{Explicit Run Mode and Startup Validation}
 
+The toolbar also includes a \textbf{Speed} selector. It changes only the computer animation rate; hardware PWM comes from the measured Robot hardware calibration and is not changed by that selector.
+
 The desktop starts with motion paused and requires an explicit run-mode selection. \textbf{Simulation} animates the map on the computer; it does not send a movement path to either ESP32. \textbf{Robot hardware (ESP-NOW)} disables that animation and leaves the map's tile-completion state unchanged until the robot returns a matching completion confirmation. The application also has a third \textbf{Control-board test (local)} mode that runs a one-tile timed motor sequence on the USB-connected main-control Feather, then waits for the completion token before advancing the map. It drives real GPIO outputs and is not a simulation; its timed confirmation does not prove physical motion.
 
-Robot hardware startup validates both communication hops before starting a tile:
+Selecting \textbf{Robot hardware (ESP-NOW)} opens a setup popup before any path is sent. It guides the operator through these states:
 \begin{enumerate}
-    \item The desktop opens the selected USB serial port and sends \texttt{PING|token}. The main-control ESP32 must return the same token as \texttt{PONG|token}. A matching response identifies the USB-to-bridge link.
-    \item The desktop sends \texttt{RADIO\_PING|token} through the bridge. The robot returns \texttt{RADIO\_PONG|token|PATH\_READY|POSE\_VALID|x|y|heading} only when its path driver and timing calibration are configured and its commanded pose is valid. It reports \texttt{PATH\_NOT\_CONFIGURED} or \texttt{POSE\_UNKNOWN} when the corresponding condition fails. The desktop compares the reported estimated pose with its map pose before starting.
-    \item Only after both checks pass does the desktop declare the first tile mission. The robot checks the declared segment count, its calibration values, motor-driver interface, and that no conflicting jog or mission is active before replying \texttt{MISSION\_READY}.
+    \item \textbf{USB connection}: the desktop opens the selected COM port (a Windows serial-port name), sends \texttt{PING|token}, and requires the same token in \texttt{PONG|token}. This proves the computer can exchange lines with the main-control ESP32.
+    \item \textbf{Robot radio connection}: the desktop sends \texttt{RADIO\_PING|token} through the main-control bridge. The robot returns \texttt{RADIO\_PONG|token|path\_status|pose\_status|x|y|heading}. Even \texttt{PATH\_NOT\_CONFIGURED} proves that the two boards exchanged the radio packet; it means motion calibration or driver setup is missing. A matching token ties the reply to this check.
+    \item \textbf{Drive calibration}: when no usable runtime calibration exists, the operator starts a forward motor pulse at 75 percent PWM for 1500 ms. The robot returns \texttt{MOTOR\_TEST\_STARTED} and, when its timer stops the motors, \texttt{MOTOR\_TEST\_DONE|token|elapsed\_ms}. The reply gives actual timer duration, not wheel feedback. After observing and measuring the robot's front-point travel and wheel track, the desktop computes linear speed and differential-drive turn rate.
+    \item \textbf{Pose return and configuration}: the operator physically places the robot back at the map's marked starting position and heading. The desktop sends \texttt{PATH\_CONFIG|token|speed\_mm\_s|track\_mm|duty|x|y|heading}. The robot validates finite positive measurements, an allowed duty, and a valid pose; it installs them in RAM and replies \texttt{PATH\_CONFIGURED}. The desktop sends another radio ping and requires \texttt{PATH\_READY}, \texttt{POSE\_VALID}, and a pose matching the map.
+    \item \textbf{Start}: only then does the popup enable \textbf{Start robot search}. Starting the path declares its tile manifest and begins sending sequenced segments.
 \end{enumerate}
 
-The startup sequence prevents an automatic simulated dot from being mistaken for a robot pose. It also makes USB identity, radio reachability, path-execution readiness, and estimated-pose agreement separate observable states. The robot's boot pose is a configured assumption, not a sensor reading: place it at the configured start pose before booting. A robot-side motor jog or an interrupted timed segment invalidates the estimate; the operator must return the robot to its known start, reboot it, and reset the desktop map before trying again. A missing or stale token does not satisfy a check. Hardware mode has a response timeout; a missing segment or tile confirmation stops the software mission and sends \texttt{MISSION\_STOP}. This wireless stop is useful for controlled bench work, but it is not an emergency disconnect.
+The popup distinguishes a working connection from a robot ready to move. It never treats a PONG as motion readiness. Motor calibration is sent only after the operator presses its explicit button and accepts the movement warning. The measured configuration is volatile RAM state (temporary working memory): it is not written to the source file or flash memory, which retains code and settings across power loss, and is lost at robot reset. The radio peer's starting position is an operator-confirmed assumption, not localization. If the robot is moved, its estimate is invalid; reposition it and repeat the setup or reset both map and robot pose through the calibration confirmation. Hardware STOP is a bounded software command, not an emergency disconnect; keep access to physical motor power.
 
 \subsection{Tile Mission Transaction and Message Format}
 
@@ -333,7 +337,19 @@ An invalid manifest or segment returns \texttt{ERR|mission\_id|sequence|reason}.
 
 The word \emph{completed} in \texttt{DONE} and \texttt{TILE\_DONE} has a deliberately narrow meaning: the robot firmware completed the scheduled open-loop motor timing for every declared waypoint. The robot has no wheel encoders or localization feedback, so it cannot detect a stalled motor, wheel slip, a low battery, or a turn that ended short. The reported coordinates are commanded estimates. A tile acknowledgement must therefore never be described as proof that the physical robot reached or searched every point in that tile.
 
-The robot's \texttt{DRIVE\_SPEED\_MM\_S} and \texttt{TURN\_RATE\_DEG\_S} settings in \texttt{esp32/esp32\_robot\_control.py} intentionally start as \texttt{None}. Measure both on the assembled robot at the selected \texttt{PATH\_DUTY\_U16}, with the intended motor supply and load, before setting them. The firmware rejects path startup until both rates and the motor-driver module are valid. Its per-step time and distance limits bound accepted commands; these limits do not make the open-loop estimate accurate. The desktop also rejects a pose mismatch. The robot sends no \texttt{PATH\_READY} status until the driver and calibration can produce a valid scheduled path.
+The robot's \texttt{DRIVE\_SPEED\_MM\_S}, \texttt{TURN\_RATE\_DEG\_S}, \texttt{PATH\_TRACK\_WIDTH\_MM}, and \texttt{PATH\_DUTY\_U16} are runtime values. The desktop calculates and sends them through the setup popup; the operator does not need to edit those constants in the robot source. Firmware still rejects path startup until the motor driver and values are valid. Its per-step time and distance limits bound accepted commands; they do not make an open-loop estimate accurate. The desktop also rejects a robot pose that does not match the map. Runtime calibration is lost when the robot restarts.
+
+The radio setup and calibration packet forms are:
+\begin{lstlisting}
+RADIO_PING|token
+RADIO_PONG|token|path_status|pose_status|x_ft|y_ft|heading_degrees
+MOTOR_TEST|test_id|direction_a|direction_b|duty_u16|duration_ms
+MOTOR_TEST_DONE|test_id|elapsed_ms
+PATH_CONFIG|token|speed_mm_s|track_mm|duty_u16|start_x_ft|start_y_ft|start_heading_degrees
+PATH_CONFIGURED|token|drive_speed_mm_s|turn_rate_deg_s|duty_u16|track_mm
+PATH_CONFIG_ERR|token|reason
+\end{lstlisting}
+The word \texttt{token} means a short request identifier. A matching token lets the desktop associate a reply with the request it sent. \texttt{duty\_u16} is the integer representation of PWM duty from 0 through 65535; this workflow uses 49151, approximately 75 percent. \texttt{direction\_a} and \texttt{direction\_b} are each -1 (reverse), 0 (off), or 1 (forward). Distances ending in \texttt{\_mm} are millimetres; \texttt{\_ft} means feet; \texttt{\_deg\_s} means degrees per second. \texttt{PATH\_CONFIG} carries values calculated by the desktop plus the operator-confirmed pose. \texttt{PATH\_CONFIGURED} acknowledges that the robot accepted them; the follow-up \texttt{RADIO\_PONG} independently confirms that the path executor now reports ready and that its pose matches the desktop. Neither reply senses actual wheel position.
 
 Messages are plain-text lines with fields separated by the pipe character \texttt{|}. The desktop sends one planned path segment at a time using
 \begin{lstlisting}
@@ -381,14 +397,16 @@ To run it, deploy \texttt{esp32/esp32\_main\_control.py} as the board's \texttt{
 
 \subsection{Hardware Requirements Before Motion}
 
-Planner-path execution uses measured open-loop rates, and still requires physical calibration and validation before use:
+Planner-path execution uses a rough open-loop speed estimate and still requires physical validation before use:
 \begin{itemize}
-    \item measured straight-line speed and pivot rate at the selected PWM setting, supply condition, and intended load;
-    \item a selected maximum PWM duty and maximum per-step motor run time;
-    \item verification of battery and driver voltage/current ratings against motor startup/stall current, and of a reliable stop command.
+    \item verify the exact robot board, direction wiring, motor driver, motor supply, and common-ground arrangement;
+    \item verify each motor's direction with low-duty individual jogs before the full-speed calibration movement;
+    \item measure robot travel during the 1500 ms, 75 percent PWM pulse on the intended floor and load, then enter the wheel-center spacing accurately;
+    \item repeat the measurement and record variation; one average-speed estimate is not evidence of repeatable distance;
+    \item keep a physical motor-power disconnect available because the serial and radio STOP packets are not emergency stops.
 \end{itemize}
 
-The motor jog driver pinout is documented above, but its exact board wiring must be verified before use. A planner path must not be operated until calibration is measured, one-channel and combined motor tests pass, and bounded scheduled movements are checked on blocks in a clear area. Completion after a timed command is not proof that the robot reached its target; the reported pose remains an open-loop estimate. The current system also has no physical obstacle-safety model.
+Only calibrate after both communication checks pass. The calibration pulse moves the assembled robot on the floor and cannot be treated as a display-only test. Use a clear straight path, watch the robot while the pulse runs, and stop physical power if either channel or supply behaves abnormally. Check actual completed distance and turn error before using the tile planner. The controller still has no encoder feedback or physical obstacle-safety model.
 
 \section{Spill Annotation and Simulated Stop}
 
@@ -455,7 +473,7 @@ To enable local fake-robot motor testing, also copy \texttt{esp32/main\_control\
 
 \subsection{Robot ESP32 Setup}
 
-Copy \texttt{esp32/esp32\_robot\_control.py}, \texttt{esp32/robot\_motion.py}, \texttt{esp32/motor\_driver.py}, and \texttt{esp32/motor\_test\_protocol.py} to the robot ESP32 root using Thonny. Both ESP32 boards must use the same \texttt{WIFI\_CHANNEL}. The main-control board must contain the robot's MAC address. The robot receiver learns the main-control board's MAC from its first radio packet.
+Copy \texttt{esp32/esp32\_robot\_control.py}, \texttt{esp32/motor\_driver.py}, and \texttt{esp32/motor\_test\_protocol.py} to the robot ESP32 device root. Save \texttt{esp32\_robot\_control.py} on that robot board as \texttt{/main.py}; this version understands runtime \texttt{PATH\_CONFIG} messages sent by the desktop. \texttt{robot\_motion.py} is an offline geometry helper and is not imported by the running receiver. Both ESP32 boards must use the same \texttt{WIFI\_CHANNEL} (the Wi-Fi radio channel). The main-control board must contain the robot's MAC (Media Access Control) address, its six-byte hardware network address. The robot receiver learns the main-control board's MAC from its first radio packet.
 
 \subsection{L298N Motor Bridge Wiring and Limits}
 
@@ -518,14 +536,15 @@ Then test the normal robot radio and tile-completion protocol independently:
     \item With both ESP32 boards configured to the same channel, confirm that a robot message is received and relayed as an \texttt{RX} line.
     \item With both boards on the same channel and correct peer MAC configured, use \textbf{Ping robot radio} to confirm the ESP-NOW round trip. This check is intentionally separate from the fake-mode TFT confirmation.
     \item If testing radio motor jogs, use the robot ESP32's GPIO map and the same wheel-raised, one-channel-at-a-time procedure. Do not assume a result on the Feather verifies the second board's wiring.
-    \item Select \textbf{Robot hardware (ESP-NOW)} in the main window and click \textbf{Start}. The desktop must first match the USB PONG, then receive the robot's tokenized radio pong. A \texttt{PATH\_NOT\_CONFIGURED} result is an expected fail-closed outcome until measured drive speed, turn rate, and driver setup have been entered in the robot firmware.
-    \item With wheels raised, calibrate the robot's straight speed and pivot rate at its selected duty. Enter those measurements in \texttt{esp32/esp32\_robot\_control.py}, reconnect, and check that the preflight now returns \texttt{PATH\_READY}. Do not use guessed values for a floor run.
+    \item Select \textbf{Robot hardware (ESP-NOW)}. In its popup, connect to the main-control COM port and confirm a matching USB \texttt{PING}/\texttt{PONG}; then verify the robot radio using a matching \texttt{RADIO\_PING}/\texttt{RADIO\_PONG}. A radio PONG with \texttt{PATH\_NOT\_CONFIGURED} proves connection but means calibration is still required.
+    \item After individual motor directions are verified, place the robot on a clear level path and run the popup's 1500 ms, 75 percent forward pulse. Measure the same front point's straight-line displacement and the wheel-center spacing; enter both in centimetres. A calibration pulse is real movement on the floor, not a wheels-raised check.
+    \item Return the robot to the map's marked start position and heading. Confirm the popup's pose prompt, inspect \texttt{PATH\_CONFIG}/\texttt{PATH\_CONFIGURED}, and confirm the follow-up radio reply is \texttt{PATH\_READY|POSE\_VALID} with the matching pose. The app calculates speed and turn rate; no source editing or reboot is required. Runtime calibration is cleared by a robot reset.
     \item Observe a declared test tile from its \texttt{MISSION\_START} manifest through \texttt{MISSION\_READY}, every ordered \texttt{RECEIVED}/\texttt{DONE} pair, and the final \texttt{TILE\_DONE}. Confirm the GUI does not mark the tile searched on \texttt{TX}, \texttt{MISSION\_READY}, or an intermediate \texttt{DONE}; it advances only for a matching final tile confirmation.
     \item Verify malformed, stale, out-of-order, or missing replies do not advance the tile. Confirm timeout and operator stop send \texttt{MISSION\_STOP} and physically observe output stopping; keep a hand-operated supply disconnect available.
-    \item Only conduct floor runs after wheel-raised calibration and safe bench testing. Record distance and pivot error over repeated trials; a firmware schedule acknowledgement is not evidence of measured arrival.
+    \item Only conduct tile runs after the measured floor calibration and safe motor-direction checks. Record distance and pivot error over repeated trials; a firmware schedule acknowledgement is not evidence of measured arrival.
 \end{enumerate}
 
-A successful USB PING/PONG, fake-mode confirmation, radio pong, \texttt{MISSION\_READY}, segment \texttt{DONE}, or tile \texttt{TILE\_DONE} is evidence about a specific software, communication, or scheduled-execution layer, not proof of physical arrival. For this feature, validation must separately cover the selected desktop run mode, both communication hops, manifest and sequence matching, correctly wired individual motor channels, measured drive and pivot calibration, observed wheel movement, and observed stopping behavior. Record the measured results; do not mark physical search validation complete based on protocol acknowledgements alone.
+A successful USB PING/PONG, local-mode confirmation, radio pong, \texttt{MISSION\_READY}, segment \texttt{DONE}, or tile \texttt{TILE\_DONE} is evidence about a specific software, communication, or scheduled-execution layer, not proof of physical arrival. For this feature, validation must separately cover the selected desktop run mode, both communication hops, manifest and sequence matching, correctly wired individual motor channels, the measured straight displacement and derived pivot estimate, observed wheel movement, and observed stopping behavior. Record the measured results; do not mark physical search validation complete based on protocol acknowledgements alone.
 
 \section{Current Scope and Next Engineering Steps}
 
