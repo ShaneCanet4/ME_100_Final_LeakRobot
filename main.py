@@ -50,6 +50,9 @@ from serial_protocol import (
     make_task_message,
 )
 from esp32.motor_test_protocol import (
+    DEFAULT_DRIVE_SPEED_MM_S,
+    DEFAULT_TRACK_WIDTH_MM,
+    DEFAULT_PATH_DUTY_U16,
     MAX_MOTOR_TEST_DURATION_MS,
     make_motor_stop_message,
     make_motor_test_message,
@@ -58,9 +61,13 @@ from esp32.motor_test_protocol import (
 
 from route import nearest_unsearched, path_between, uniform_rack_obstacles
 from search import (
+    MAX_LANE_PITCH_IN,
     ROBOT_ARROW_ALONG_WIDTH,
     ROBOT_LENGTH_IN,
     ROBOT_WIDTH_IN,
+    SEARCH_OVERLAP_IN,
+    SEARCH_SWATH_IN,
+    WHEEL_TRACK_IN,
     SearchGrid,
     make_search_path,
 )
@@ -249,7 +256,7 @@ hardware_calibration_token = None
 hardware_calibration_config_token = None
 hardware_calibration_elapsed_ms = None
 next_calibration_id = 1
-CALIBRATION_DUTY_U16 = 49151
+CALIBRATION_DUTY_U16 = DEFAULT_PATH_DUTY_U16
 CALIBRATION_DURATION_MS = 1500
 
 # Put both visualizations next to each other in one frame/window.
@@ -943,7 +950,10 @@ def redraw():
     update_command_readout()
     if active_pattern == "Zigzag":
         pattern_info_text.set(
-            "Zigzag: 2 lanes, 5 in apart (2 in overlap) | Robot: 7×5 in, arrow along width"
+            "Zigzag: %.2f in swath, max %.2f in lane pitch, >= %.1f in overlap | track %.2f in" % (
+                SEARCH_SWATH_IN, MAX_LANE_PITCH_IN, SEARCH_OVERLAP_IN,
+                WHEEL_TRACK_IN,
+            )
         )
     else:
         pattern_info_text.set(
@@ -1508,7 +1518,7 @@ def on_run_mode_selected():
 
 
 def open_hardware_setup():
-    """Guide the operator through USB, radio, and measured path calibration."""
+    """Guide the operator through USB/radio checks and optional calibration."""
     global hardware_setup_window, hardware_setup_port_menu, hardware_setup_status
     global hardware_setup_radio_button, hardware_setup_pulse_button
     global hardware_setup_apply_button, hardware_setup_start_button
@@ -1541,13 +1551,14 @@ def open_hardware_setup():
         "Close Thonny or other serial monitors. The boards must use the same Wi-Fi channel.\n"
         "2. Identify the main-control board. Setup automatically pings the fixed robot MAC "
         "d0:cf:13:09:84:48. Both boards are configured with fixed peer MACs and channel 1.\n"
-        "3. Run one 1.5 second straight calibration pulse at 75% PWM. Measure how far "
-        "the same point on the robot's front moved.\n"
-        "4. Enter that distance and the wheel-center spacing. Return the robot to the "
-        "map's marked start before applying calibration.\n\n"
+        "3. The robot starts with the latest measured defaults: "
+        "%.3f mm/s, %.3f mm wheel track, and %d/65535 PWM. Recalibrate if the "
+        "battery, floor, load, or motor hardware changes.\n"
+        "4. To recalibrate, run the 1.5 second straight pulse, measure front-point "
+        "travel and wheel-center spacing, then restore the robot to the marked start.\n\n"
         "The calibration pulse moves the real robot. Keep a clear path and physical "
         "access to motor power. It is not an emergency stop."
-    )
+    ) % (DEFAULT_DRIVE_SPEED_MM_S, DEFAULT_TRACK_WIDTH_MM, DEFAULT_PATH_DUTY_U16)
     ttk.Label(body, text=instructions, wraplength=560, justify="left").grid(
         row=1, column=0, columnspan=4, sticky="w", pady=(8, 12))
     ttk.Label(body, text="Main-control COM port:").grid(row=2, column=0, sticky="w")
@@ -2258,11 +2269,12 @@ def handle_robot_radio_event(line):
             if hardware_radio_ready:
                 hardware_setup_stage = "ready"
                 hardware_setup_status.set(
-                    "USB and robot radio are verified. Existing 75% calibration and start pose are valid; start when ready.")
+                    "USB and robot radio are verified. Boot defaults are %.3f mm/s drive, %.3f mm track, 75%% PWM, start pose (0.5, 0.5, 0 deg). Recalibrate if hardware or floor conditions change." % (
+                        DEFAULT_DRIVE_SPEED_MM_S, DEFAULT_TRACK_WIDTH_MM))
             else:
                 hardware_setup_stage = "needs_calibration"
                 hardware_setup_status.set(
-                    "Robot radio is verified (%s, %s). Run the measured 75%% drive calibration, then restore the robot to the marked start pose." % (
+                "Robot radio is verified (%s, %s), but motion is not ready. Check the robot firmware defaults or recalibrate, then confirm its start pose." % (
                         path_status, pose_status))
             update_hardware_setup_controls()
             append_serial_log("Robot setup radio check passed: %s, %s" % (path_status, pose_status))

@@ -12,7 +12,7 @@ planner; it is not a robot controller or a leak sensor.
 | --- | --- | --- |
 | Map routing | `route.py` | Builds the rack map and uses breadth-first search (BFS) to find shortest four-direction paths around blocked tiles. |
 | Tile coverage | `search.py` | Creates zigzag or circle-spiral waypoints inside and beyond a selected 1 ft tile, using the 7 in × 5 in robot footprint. |
-| Simulation and data | `main.py` | Provides computer-only simulation, a USB/radio hardware setup popup with measured drive calibration, and a local control-board test; accepts spill locations and saves a JSON plan. |
+| Simulation and data | `main.py` | Provides computer-only simulation, a USB/radio hardware setup popup with firmware motion defaults and optional measured recalibration, and a local control-board test; accepts spill locations and saves a JSON plan. |
 | USB serial link | `serial_link.py`, `serial_protocol.py` | Lists COM ports, connects the desktop app to the main-control ESP32, and formats text commands. |
 | ESP32 radio bridge and robot receiver | `esp32/` | Main-control USB/TFT bridge, robot ESP-NOW receiver, bounded motor jogs, and a manifest/segment/tile-completion protocol for calibrated timed paths. |
 | Communication checks | `test_serial_protocol.py`, `test_robot_motion.py`, `test_esp32_communication.py` | Unit-checks existing message helpers and geometry calculations, and provides a USB PING/PONG check. The tile transaction still needs end-to-end hardware validation. |
@@ -25,7 +25,7 @@ the board does not use an `esp32/` subfolder.
 ## ESP32 main-control bridge
 
 `esp32/esp32_main_control.py` is MicroPython firmware for the main-control ESP32.
-The desktop `main.py` starts paused and asks the operator to select a run mode. **Simulation** animates the map on the computer. **Robot hardware (ESP-NOW)** uses ESP-NOW (short-range peer-to-peer messages over Wi-Fi) and opens a connection and calibration popup before motion. The popup requires a matching USB PING/PONG and robot radio PONG, a measured drive calibration, and a matching start pose. The desktop then sends a tile manifest, streams one segment at a time, and marks the tile searched only after the robot returns the matching `TILE_DONE` confirmation.
+The desktop `main.py` starts paused and asks the operator to select a run mode. **Simulation** animates the map on the computer. **Robot hardware (ESP-NOW)** uses ESP-NOW (short-range peer-to-peer messages over Wi-Fi) and opens a connection popup before motion. The popup requires a matching USB PING/PONG, robot radio PONG, and matching start pose; the robot firmware supplies default motion values, with optional measured recalibration. The desktop then sends a tile manifest, streams one segment at a time, and marks the tile searched only after the robot returns the matching `TILE_DONE` confirmation.
 The jog panel's local motor mode sends short jog commands to the main-control Feather. The third run mode, **Control-board test (local)**, exercises a complete one-tile UI transaction on that same board without the robot ESP32 or ESP-NOW. After USB PING/PONG, the app requests `FAKE_ROBOT|ON`, waits for `MODE|FAKE_ROBOT|ON`, sends `MISSION_START` and one `SEG` at a time, then waits for `TILE_DONE` before marking that tile searched. The board executes each segment as short 30% duty motor pulses and returns `MISSION_READY`, `RECEIVED`, `DONE`, and `TILE_DONE` over USB. The app then sends `FAKE_ROBOT|OFF` and waits for its acknowledgement before reporting radio-bridge mode. The serial activity log shows each request and reply.
 
 The toolbar's **Speed** selector changes only the computer animation rate; it does not change robot PWM or the calibration duty. The main window's **Read MAC address of the USB-connected ESP32** box reads the address and Wi-Fi channel for whichever supported board is selected on USB. Connect and identify that board first; the robot receiver and control bridge both answer `GET_MAC|token` with `MAC|token|address|channel`.
@@ -193,10 +193,13 @@ The robot has no wheel encoders or localization feedback. `DONE` and
 stopped; the coordinates remain open-loop estimates. Battery sag, friction,
 load, startup delay, and motor mismatch can change actual travel. The desktop's
 Robot hardware setup popup measures speed at the selected hardware limit of 75%
-PWM and sends the result to the robot for the current firmware session. These
-runtime values reset when the robot restarts; calibrate again after reboot or
-when the supply, floor, load, or motor setup changes. RAM means the robot's temporary working memory, which is cleared at reset. Do not interpret protocol
-completion as physical arrival.
+PWM and sends replacement values to the robot for the current firmware
+session. The firmware boots with defaults of 192.120 mm/s drive speed,
+185.980 mm wheel track, 75% PWM, and start pose (0.5 ft, 0.5 ft, 0 degrees).
+Runtime overrides reset when the robot restarts and the source-code defaults
+return. Recalibrate when the supply, floor, load, or motor setup changes. RAM
+means the robot's temporary working memory, which is cleared at reset. Do not
+interpret protocol completion as physical arrival.
 
 ### Robot hardware connection and drive calibration
 
@@ -205,11 +208,13 @@ check has two separate steps: USB `PING|token` / `PONG|token` verifies the
 computer-to-main-control-board serial link; `RADIO_PING|token` /
 `RADIO_PONG|token|path_status|pose_status|x|y|heading` verifies that the
 main-control bridge reaches the configured robot ESP32. A `RADIO_PONG` with
-`PATH_NOT_CONFIGURED` still proves the radio path works; it means the robot
-needs measured drive calibration before a search path can start. A matching
-reply token matters, since it ties a reply to the request just sent.
+`PATH_NOT_CONFIGURED` still proves the radio path works; it means motion
+defaults/configuration are missing or invalid, or motor-driver setup is
+missing. The current firmware includes defaults, so it should report
+`PATH_READY|POSE_VALID` without requiring calibration. A matching reply token
+ties a reply to the request just sent.
 
-After both links pass, the popup offers one forward calibration pulse. Place
+After both links pass, the popup allows an optional forward calibration pulse. Place
 the robot on a clear, level floor with a straight path, ensure both motors are
 wired for forward motion, and keep the physical motor-power disconnect
 reachable. The pulse drives both motors forward at `49151/65535`, about 75%
@@ -239,8 +244,9 @@ marked starting position and heading before sending `PATH_CONFIG`. That packet
 contains the measured speed, track width, fixed 75% PWM duty, and confirmed
 starting pose. The robot replies `PATH_CONFIGURED`, then the app repeats the
 radio ping and requires `PATH_READY`, `POSE_VALID`, and a pose matching the map
-before enabling **Start robot search**. Calibration is held in robot RAM; it is
-not written into firmware or flash memory. RAM is temporary working memory and is cleared by reset.
+before enabling **Start robot search**. Calibration overrides are held in robot
+RAM; they are not written into firmware or flash memory. RAM is temporary
+working memory and is cleared by reset, restoring firmware defaults.
 
 This is a rough average-speed model, not a promise that PWM creates perfectly
 constant physical speed. Motor startup, battery voltage, load, floor friction,
@@ -416,8 +422,12 @@ This check needs both ESP32 boards powered and set to the same Wi-Fi channel.
    USB `PING` / `PONG` token.
 2. After USB identification, the app automatically pings the hard-coded robot
    address `d0:cf:13:09:84:48`. Use **Retry robot radio ping** if needed.
-   `PATH_NOT_CONFIGURED` is expected until calibration is supplied.
-3. Put the robot on a clear, level straight path. Press **Run 75% drive
+   Expect `PATH_READY|POSE_VALID` with the current firmware defaults. A
+   `PATH_NOT_CONFIGURED` status means the robot firmware or motor-driver setup
+   needs inspection.
+3. Defaults are 192.120 mm/s, 185.980 mm wheel track, 75% PWM, and start pose
+   (0.5 ft, 0.5 ft, 0 degrees). If conditions changed or those values are
+   unsuitable, put the robot on a clear, level straight path and press **Run 75% drive
    calibration pulse** and confirm the movement warning. Both motors run
    forward at 75% PWM for 1500 ms. Keep the physical motor supply disconnect
    reachable.
@@ -428,16 +438,16 @@ This check needs both ESP32 boards powered and set to the same Wi-Fi channel.
 5. Return the robot to the desktop map's marked start point and heading, then
    click **Calculate and send calibration** and confirm its pose prompt. Inspect
    the log for `PATH_CONFIG` / `PATH_CONFIGURED` and the following
-   `PATH_READY|POSE_VALID` reply. Calibration is stored only in robot RAM, so a
-   robot reset requires this measurement again.
+   `PATH_READY|POSE_VALID` reply. The override is stored only in robot RAM; a
+   reset restores the firmware defaults.
 6. Click **Start robot search** only after the popup reports the matching start
    pose. The app then begins the normal tile manifest and segment sequence.
 
-Pass condition: the popup has matched tokens for both communication hops, the
-measured calibration is accepted, and a second radio ping confirms path
-readiness and matching estimated pose. These checks do not prove measured
-arrival. Record the actual displacement and repeat calibration trials under
-the intended battery, floor, and load before relying on a path.
+Pass condition: the popup has matched tokens for both communication hops and
+the robot reports path readiness with a matching estimated pose. Optional
+recalibration must be accepted and followed by a second radio ping. These checks
+do not prove measured arrival. Record actual displacement and repeat calibration
+trials under the intended battery, floor, and load before relying on a path.
 
 #### 5. Test motor jog packets
 
@@ -555,17 +565,21 @@ on startup; unsaved progress is lost when the app closes. See
 field-by-field data model.
 
 The robot's front arrow follows its 5 in width. Its 7 in long axis lies across
-the arrow and provides the nominal swath width. Spill placement uses two clicks:
+the arrow. The zigzag planner uses the larger of that body dimension and the
+185.980 mm wheel track (7.322 in) as a conservative lateral swath proxy. This is
+not a measured sensor field of view. Spill placement uses two clicks:
 select a clear 1 ft map tile, then click the spill's sub-patch in the enlarged
 tile view. The saved plan contains both the tile index and the spill's position
 within that tile. In the simulator, the robot latches a stop when it comes
 within 3.5 in of an annotated patch. The **Acknowledge leak** button is required
 before motion resumes, and that patch will not trigger a second stop.
 
-For the current 12 in square, the zigzag uses two lane centers 5 in apart.
-Each idealized swath is 7 in wide, so the lanes overlap by 2 in and cover the
-tile width. More lanes would add redundant coverage and take longer; increase
-the overlap if sensor uncertainty later requires denser sampling.
+For the current 12 in square, the proxy swath is 7.322 in. With a requested
+2 in overlap, the maximum lane pitch is 5.322 in. The planner positions lanes
+at the swath's half-width from each tile edge, so the two centers are about
+3.661 and 8.339 in, separated by 4.678 in; this leaves about 2.644 in of nominal
+overlap while covering the tile. This geometry is a planning approximation;
+validate real sensor coverage and robot clearance on the hardware.
 
 ## Run from Python
 

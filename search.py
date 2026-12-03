@@ -8,6 +8,7 @@ lets the GUI scale them to pixels and lets a robot convert them to feet.
 """
 
 import math
+from esp32.motor_test_protocol import DEFAULT_TRACK_WIDTH_MM
 
 
 # Robot body dimensions, in inches. The arrow points along the 5 in body width;
@@ -15,21 +16,29 @@ import math
 ROBOT_LENGTH_IN = 7.0
 ROBOT_WIDTH_IN = 5.0
 ROBOT_ARROW_ALONG_WIDTH = True
+WHEEL_TRACK_IN = DEFAULT_TRACK_WIDTH_MM / 25.4
+SEARCH_OVERLAP_IN = 2.0
+# The measured wheel track is a conservative proxy for lateral body width.
+# It is not a measured sensor field of view.
+SEARCH_SWATH_IN = max(ROBOT_LENGTH_IN, WHEEL_TRACK_IN)
+MAX_LANE_PITCH_IN = SEARCH_SWATH_IN - SEARCH_OVERLAP_IN
 
 
 def zigzag_path(
     tile_size_in=12.0,
     robot_length_in=ROBOT_LENGTH_IN,
     robot_width_in=ROBOT_WIDTH_IN,
-    overlap_in=2.0,
+    overlap_in=SEARCH_OVERLAP_IN,
+    wheel_track_in=WHEEL_TRACK_IN,
 ):
     """Return a back-and-forth lawnmower path covering the square.
 
     The arrow is assumed to point along the robot's 5 in width. Thus its 7 in
-    length sweeps sideways across each lane. The route is allowed to extend
-    outside the selected 1 ft tile, so it can cover the tile edges and turn
-    outside the tile. For a 12 in tile, two lanes spaced 5 in apart cover the
-    tile with a 2 in overlap between the robot-width swaths.
+    length sweeps sideways across each lane. The measured wheel track is used
+    as a conservative lower bound for the lateral body swath. The maximum
+    center-to-center lane pitch equals that swath minus the requested overlap.
+    For the current 185.980 mm wheel track and 2 in overlap, the maximum pitch
+    is about 5.32 in. A 12 in tile gets two edge-covering lanes.
 
     The return value is a list of (x, y) points in tile fractions, where (0,0)
     is the square's upper-left corner. Some values are outside 0..1 because
@@ -42,8 +51,9 @@ def zigzag_path(
     also does not check neighboring rack cells when its body crosses a tile
     edge; the displayed extension is for path planning/learning only.
     """
-    if not 0 <= overlap_in < robot_length_in:
-        raise ValueError("overlap_in must be at least 0 and smaller than robot length.")
+    swath_in = max(robot_length_in, wheel_track_in)
+    if not 0 <= overlap_in < swath_in:
+        raise ValueError("overlap_in must be at least 0 and smaller than the search swath.")
 
     # The arrow points along x, so the robot's 5 in width is its dimension along
     # a straight lane. Let the center travel half the 5 in width past both tile
@@ -51,17 +61,18 @@ def zigzag_path(
     left_in = -robot_width_in / 2
     right_in = tile_size_in + robot_width_in / 2
 
-    # Across the lanes, the 7 in length is the swath width. Leave a deliberate
-    # overlap so small position errors do not leave a strip unsearched.
-    side_margin_in = robot_length_in / 2
+    # Use the larger of the modeled lateral body dimension and measured wheel
+    # track as the approximate swath. Preserve the requested overlap between
+    # neighboring lanes; the final lane may be closer to cover the far edge.
+    side_margin_in = swath_in / 2
     first_lane_in = side_margin_in
     last_lane_in = tile_size_in - side_margin_in
-    stride_in = robot_length_in - overlap_in
+    stride_in = swath_in - overlap_in
 
-    # Place lanes no farther apart than the 5 in stride, then add the final
+    # Place lanes no farther apart than the swath-minus-overlap stride, then add the final
     # edge-covering lane if the stride did not land exactly on it. This creates
-    # the fewest full-width sweeps for the selected overlap. For 12 in: centers
-    # are 3.5 in and 8.5 in, so 7 in swaths overlap by 2 in and cover 12 in.
+    # the fewest full-width sweeps for the selected overlap. For 12 in and the
+    # current 7.322 in swath: centers are about 3.661 in and 8.339 in.
     lane_y_positions = [first_lane_in]
     lane_y = first_lane_in + stride_in
     while lane_y < last_lane_in:

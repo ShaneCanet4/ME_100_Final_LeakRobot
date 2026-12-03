@@ -1,13 +1,15 @@
 """Robot-side ESP-NOW receiver for motor jogs and scheduled tile paths.
 
 Copy this file, motor_driver.py, and motor_test_protocol.py to the robot ESP32
-root (the host-side source for each is in this esp32 folder). The desktop sends
-measured path calibration to this firmware at run time after its setup popup.
+root (the host-side source for each is in this esp32 folder). This firmware
+starts with the last measured calibration defaults in motor_test_protocol.py;
+the desktop can replace them at run time through its setup popup.
 The MOTOR_TEST path is a short manual jog. Planner paths use a declared tile
 mission followed by one SEG packet at a time; the robot reports DONE only after
 the calibrated time schedule for that segment finishes, and TILE_DONE after
 all declared segments finish. This is open-loop confirmation, not position
-feedback. Leave calibration values unset until measured on the assembled robot.
+feedback. Recalibrate on the assembled robot when battery, floor, load, or motor
+conditions change; these defaults are open-loop estimates, not feedback.
 """
 
 import network
@@ -81,6 +83,12 @@ parse_motor_stop_message = None
 parse_motor_test_message = None
 try:
     from motor_test_protocol import (
+        DEFAULT_DRIVE_SPEED_MM_S,
+        DEFAULT_TRACK_WIDTH_MM,
+        DEFAULT_PATH_DUTY_U16,
+        DEFAULT_START_X_FT,
+        DEFAULT_START_Y_FT,
+        DEFAULT_START_HEADING_DEGREES,
         parse_motor_stop_message,
         parse_motor_test_message,
     )
@@ -88,24 +96,32 @@ except Exception as error:
     sys.stdout.write("MOTOR_TEST_PROTOCOL_IMPORT_ERROR|%s\n" % (
         str(error).replace("|", "/")
     ))
+    DEFAULT_DRIVE_SPEED_MM_S = 192.120
+    DEFAULT_TRACK_WIDTH_MM = 185.980
+    DEFAULT_PATH_DUTY_U16 = 49151
+    DEFAULT_START_X_FT = 0.5
+    DEFAULT_START_Y_FT = 0.5
+    DEFAULT_START_HEADING_DEGREES = 0.0
 
 
 # Fixed MAC address of the control board. Both ESP32s also use channel 1.
 WIFI_CHANNEL = 1
 MAX_RADIO_PAYLOAD = 240
 
-# A desktop calibration transaction fills these values in RAM at run time.
+# Boot defaults can be replaced by a desktop calibration transaction in RAM.
 # A segment acknowledgement means this schedule elapsed; there are no encoders.
-DRIVE_SPEED_MM_S = None
-TURN_RATE_DEG_S = None
-PATH_DUTY_U16 = 49151  # 75% software ceiling, also used by the calibration pulse.
-PATH_TRACK_WIDTH_MM = None
+DRIVE_SPEED_MM_S = DEFAULT_DRIVE_SPEED_MM_S
+PATH_TRACK_WIDTH_MM = DEFAULT_TRACK_WIDTH_MM
+TURN_RATE_DEG_S = (
+    (2.0 * DRIVE_SPEED_MM_S / PATH_TRACK_WIDTH_MM) * (180.0 / math.pi)
+)
+PATH_DUTY_U16 = DEFAULT_PATH_DUTY_U16
 MAX_PATH_STEP_MS = 8000
 MAX_SEGMENT_DISTANCE_FT = 2.5
 MAX_TILE_SEGMENTS = 300
-START_X_FT = 0.5
-START_Y_FT = 0.5
-START_HEADING_DEGREES = 0.0
+START_X_FT = DEFAULT_START_X_FT
+START_Y_FT = DEFAULT_START_Y_FT
+START_HEADING_DEGREES = DEFAULT_START_HEADING_DEGREES
 main_peer_mac = b'\xB8\xF8\x62\xD7\x84\xCC'
 
 
