@@ -126,6 +126,9 @@ next_task_id = 1
 next_ping_id = 1
 serial_port_map = {}
 pending_ping_tokens = set()
+next_mac_read_id = 1
+pending_mac_read_token = None
+mac_reader_value = None
 pending_motor_test_tokens = set()
 pending_robot_ping_tokens = set()
 next_motor_test_id = 1
@@ -156,10 +159,14 @@ run_mode = None
 # -------------------------------- Main window -------------------------------
 # Tk() creates the single application window. Both map views live inside it.
 window = tk.Tk()
-# title() changes the text in the operating-system title bar. resizable(False,
-# False) disables horizontal and vertical resizing for this fixed-size layout.
+# title() changes the text in the operating-system title bar. The workspace can
+# grow to fit the right-side tools alongside both map views.
 window.title("1 ft Grid Search Robot")
-window.resizable(False, False)
+window.resizable(True, True)
+window.withdraw()
+window.grid_columnconfigure(0, weight=1)
+window.grid_columnconfigure(1, weight=0)
+window.grid_rowconfigure(1, weight=1)
 
 # A Frame groups controls. grid() lays widgets out in rows and columns, like a
 # table. Tkinter also has pack() and place() for other layout styles.
@@ -314,29 +321,45 @@ ttk.Label(
     padding=(8, 0, 8, 10),
 ).grid(row=6, column=0, sticky="w")
 
-# USB connection controls stay in the main window so the correct COM port is
-# visible while the planner is running.
-serial_frame = ttk.LabelFrame(window, text="Main-control ESP32 USB link", padding=8)
-serial_frame.grid(row=7, column=0, padx=8, pady=(0, 10), sticky="ew")
+# USB, MAC, and communication tools stay in a right-side panel for quick access.
+serial_frame = ttk.LabelFrame(window, text="ESP32 USB link", padding=8)
+serial_frame.grid(row=0, column=1, rowspan=8, padx=(8, 10), pady=8, sticky="nsew")
+serial_frame.columnconfigure(0, weight=1)
+serial_frame.columnconfigure(1, weight=1)
 serial_status_text = tk.StringVar(value="Disconnected")
-ttk.Label(serial_frame, text="COM port:").grid(row=0, column=0, padx=(0, 5))
+ttk.Label(serial_frame, text="Board COM port").grid(row=0, column=0, columnspan=2, sticky="w")
 serial_port_choice = tk.StringVar()
 serial_port_menu = ttk.Combobox(
-    serial_frame, textvariable=serial_port_choice, values=(), state="readonly", width=14
+    serial_frame, textvariable=serial_port_choice, values=(), state="readonly", width=24
 )
-serial_port_menu.grid(row=0, column=1, padx=(0, 6))
-ttk.Button(serial_frame, text="Refresh", command=lambda: refresh_serial_ports()).grid(
-    row=0, column=2, padx=(0, 6)
+serial_port_menu.grid(row=1, column=0, columnspan=2, padx=(0, 0), pady=(3, 7), sticky="ew")
+ttk.Button(serial_frame, text="Refresh ports", command=lambda: refresh_serial_ports(),
+           padding=(10, 7)).grid(
+    row=2, column=0, padx=(0, 4), sticky="ew"
 )
 serial_connect_button = ttk.Button(
-    serial_frame, text="Connect + identify", command=lambda: toggle_serial_connection()
+    serial_frame, text="Connect + identify", command=lambda: toggle_serial_connection(),
+    padding=(10, 7)
 )
-serial_connect_button.grid(row=0, column=3, padx=(0, 10))
+serial_connect_button.grid(row=2, column=1, padx=(4, 0), sticky="ew")
 ttk.Button(
     serial_frame, text="Robot control / communication test",
-    command=lambda: open_robot_control(),
-).grid(row=0, column=4, padx=(0, 10))
-ttk.Label(serial_frame, textvariable=serial_status_text).grid(row=0, column=5, sticky="w")
+    command=lambda: open_robot_control(), padding=(10, 9),
+).grid(row=3, column=0, columnspan=2, pady=(7, 4), sticky="ew")
+ttk.Label(serial_frame, textvariable=serial_status_text, wraplength=280,
+          justify="left").grid(row=4, column=0, columnspan=2, sticky="w", pady=(3, 8))
+mac_reader_frame = ttk.LabelFrame(
+    serial_frame, text="Board MAC address", padding=8)
+mac_reader_frame.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(3, 8))
+mac_reader_value = tk.StringVar(value="Connect either board, then click Read MAC")
+ttk.Label(mac_reader_frame, text="Connect either ESP32 by USB, then read its address.",
+          wraplength=260, justify="left").grid(row=0, column=0, sticky="w")
+ttk.Entry(mac_reader_frame, textvariable=mac_reader_value, state="readonly", width=27).grid(
+    row=1, column=0, pady=(5, 5), sticky="ew")
+ttk.Button(mac_reader_frame, text="Read connected board MAC",
+           command=lambda: read_connected_board_mac(), padding=(10, 8)).grid(
+    row=2, column=0, sticky="ew")
+mac_reader_frame.columnconfigure(0, weight=1)
 
 
 def map_center(row, column):
@@ -1514,9 +1537,10 @@ def open_hardware_setup():
               font=("TkDefaultFont", 12, "bold")).grid(
                   row=0, column=0, columnspan=4, sticky="w")
     instructions = (
-        "1. Connect both ESP32 boards, with the robot on a clear, level path. "
-        "Close Thonny or other serial monitors.\n"
-        "2. Select the main-control USB port and verify USB, then verify the ESP-NOW link.\n"
+        "1. Power both ESP32 boards and connect the main-control board to USB. "
+        "Close Thonny or other serial monitors. The boards must use the same Wi-Fi channel.\n"
+        "2. Identify the main-control board. Setup automatically pings the fixed robot MAC "
+        "d0:cf:13:09:84:48. Both boards are configured with fixed peer MACs and channel 1.\n"
         "3. Run one 1.5 second straight calibration pulse at 75% PWM. Measure how far "
         "the same point on the robot's front moved.\n"
         "4. Enter that distance and the wheel-center spacing. Return the robot to the "
@@ -1537,11 +1561,11 @@ def open_hardware_setup():
         row=2, column=3, padx=(6, 0))
 
     hardware_setup_status = tk.StringVar(
-        value="Connect the main-control ESP32; the robot ESP32 must be powered and configured.")
+        value="Connect the control board over USB. Both ESP32s use fixed peer MACs and channel 1.")
     ttk.Label(body, textvariable=hardware_setup_status, wraplength=560,
               justify="left").grid(row=3, column=0, columnspan=4, sticky="w", pady=10)
     hardware_setup_radio_button = ttk.Button(
-        body, text="Verify robot radio connection", command=request_hardware_setup_radio)
+        body, text="Retry robot radio ping", command=request_hardware_setup_radio)
     hardware_setup_radio_button.grid(row=4, column=0, sticky="w", pady=(0, 8))
 
     calibration_frame = ttk.LabelFrame(
@@ -1583,13 +1607,14 @@ def open_hardware_setup():
         hardware_setup_stage = "connect_usb"
     if usb_link_ready and hardware_setup_stage == "connect_usb":
         hardware_setup_stage = "usb_verified"
-        hardware_setup_status.set(
-            "USB link verified. Click Verify robot radio connection to check the second ESP32.")
+        hardware_setup_status.set("USB passed. Pinging the fixed robot MAC...")
     elif not usb_link_ready and hardware_setup_stage == "usb_verified":
         hardware_setup_stage = "connect_usb"
         hardware_setup_status.set("Connect the main-control ESP32; the robot ESP32 must be powered and configured.")
     refresh_serial_ports()
     update_hardware_setup_controls()
+    if usb_link_ready and hardware_setup_stage == "usb_verified" and not hardware_setup_radio_verified:
+        request_hardware_setup_radio()
 
 
 def update_hardware_setup_controls():
@@ -1643,7 +1668,7 @@ def request_hardware_setup_radio(purpose="connect"):
             hardware_setup_radio_token = None
             hardware_setup_stage = "radio_error"
             hardware_setup_status.set(
-                "No matching robot reply. Check robot power, shared Wi-Fi channel, and the robot MAC in main-control firmware.")
+                "No reply from the fixed robot MAC. Check that robot firmware is running, both boards use channel 1, and the MAC constants match the boards.")
             update_hardware_setup_controls()
     window.after(3000, timeout)
 
@@ -2051,6 +2076,30 @@ def send_esp32_line(message):
         return False
 
 
+def read_connected_board_mac():
+    """Ask the ESP32 currently connected over USB for its station MAC."""
+    global next_mac_read_id, pending_mac_read_token
+    if esp32_link is None or not usb_link_ready:
+        if mac_reader_value is not None:
+            mac_reader_value.set("Connect and identify a board first")
+        return
+    token = "MAC%04d" % next_mac_read_id
+    next_mac_read_id += 1
+    pending_mac_read_token = token
+    mac_reader_value.set("Reading address...")
+    if not send_esp32_line("GET_MAC|" + token):
+        pending_mac_read_token = None
+        mac_reader_value.set("Read failed")
+        return
+
+    def timeout():
+        global pending_mac_read_token
+        if pending_mac_read_token == token:
+            pending_mac_read_token = None
+            mac_reader_value.set("No MAC reply; check board firmware")
+    window.after(3000, timeout)
+
+
 def stop_hardware_mission(message):
     """Clear the queued path after the robot reports an execution error."""
     global hardware_mission_id, hardware_path_commands, hardware_waiting_sequence
@@ -2213,7 +2262,7 @@ def handle_robot_radio_event(line):
             else:
                 hardware_setup_stage = "needs_calibration"
                 hardware_setup_status.set(
-                    "Robot radio is verified (%s, %s). Run the measured 75% drive calibration, then restore the robot to the marked start pose." % (
+                    "Robot radio is verified (%s, %s). Run the measured 75%% drive calibration, then restore the robot to the marked start pose." % (
                         path_status, pose_status))
             update_hardware_setup_controls()
             append_serial_log("Robot setup radio check passed: %s, %s" % (path_status, pose_status))
@@ -2512,6 +2561,7 @@ def poll_serial_events():
     global usb_link_ready, hardware_preflight_stage, hardware_radio_ready
     global local_control_ready
     global hardware_setup_radio_verified, hardware_setup_stage
+    global pending_mac_read_token
     if esp32_link is not None:
         while True:
             try:
@@ -2529,7 +2579,16 @@ def poll_serial_events():
                 hardware_setup_stage = "connect_usb"
                 if fake_mode_button_text is not None:
                     fake_mode_button_text.set("Enable local motor mode")
-                serial_status_text.set("Connected to %s; board ready" % esp32_link.port)
+                ready_fields = line.split("|")
+                if len(ready_fields) >= 4:
+                    serial_status_text.set(
+                        "Control %s; robot target %s" % (ready_fields[2], ready_fields[3]))
+                    if hardware_setup_status is not None:
+                        hardware_setup_status.set(
+                            "Control board %s will ping robot MAC %s first." %
+                            (ready_fields[2], ready_fields[3]))
+                else:
+                    serial_status_text.set("Connected to %s; board ready" % esp32_link.port)
             elif line.startswith("PONG|"):
                 token = line.split("|", 1)[1]
                 if token in pending_ping_tokens:
@@ -2540,8 +2599,10 @@ def poll_serial_events():
                         if hardware_setup_stage in ("connect_usb", "radio_error"):
                             hardware_setup_stage = "usb_verified"
                             hardware_setup_status.set(
-                                "USB link verified. Click Verify robot radio connection to check the second ESP32.")
+                                "USB passed. Pinging the fixed robot MAC over ESP-NOW...")
                         update_hardware_setup_controls()
+                        if hardware_setup_stage == "usb_verified":
+                            request_hardware_setup_radio()
                     if hardware_preflight_stage == "usb":
                         if run_mode == "local_test":
                             if fake_robot_mode:
@@ -2553,6 +2614,15 @@ def poll_serial_events():
                             request_robot_path_preflight()
                 else:
                     serial_status_text.set("Unexpected PONG token: %s" % token)
+            elif line.startswith("MAC|"):
+                fields = line.split("|")
+                if len(fields) == 4 and fields[1] == pending_mac_read_token:
+                    pending_mac_read_token = None
+                    mac_reader_value.set(fields[2])
+                    serial_status_text.set(
+                        "Read board MAC %s on channel %s" % (fields[2], fields[3]))
+                else:
+                    append_serial_log("Ignored unmatched board MAC response")
             elif line.startswith("MODE|FAKE_ROBOT|"):
                 fake_robot_mode = line.endswith("|ON")
                 fake_robot_mode_pending = None
@@ -2746,14 +2816,14 @@ def open_robot_control():
         if send_esp32_line(message):
             next_robot_ping_id += 1
             pending_robot_ping_tokens.add(token)
-            motor_test_status_text.set("Robot radio ping sent; waiting for the configured robot MAC.")
+            motor_test_status_text.set("Robot radio ping sent; waiting for the fixed robot MAC.")
 
             def radio_ping_timeout():
                 if token in pending_robot_ping_tokens:
                     pending_robot_ping_tokens.discard(token)
                     if motor_test_status_text is not None:
                         motor_test_status_text.set(
-                            "No robot ping reply. Check robot power, channel, firmware, and configured MAC."
+                            "No reply. Check robot power, channel 1, firmware, and the fixed MAC addresses."
                         )
 
             window.after(1500, radio_ping_timeout)
@@ -2969,6 +3039,50 @@ def close_robot_control():
     motor_test_status_text = None
 
 
+def choose_startup_mode():
+    """Require a run-mode choice before showing the digital-twin workspace."""
+    dialog = tk.Toplevel(window)
+    dialog.title("Select run mode")
+    dialog.resizable(False, False)
+    dialog.protocol("WM_DELETE_WINDOW", close_main_window)
+    body = ttk.Frame(dialog, padding=20)
+    body.grid(sticky="nsew")
+    ttk.Label(body, text="Choose how to run DCLAR",
+              font=("TkDefaultFont", 14, "bold")).grid(
+                  row=0, column=0, sticky="w", pady=(0, 6))
+    ttk.Label(body, text="Select a mode before opening the digital-twin workspace.",
+              wraplength=360).grid(row=1, column=0, sticky="w", pady=(0, 10))
+    selection = tk.StringVar(value="")
+    choices = (
+        ("Simulation", "Simulation — move the robot on the computer only"),
+        ("Robot hardware (ESP-NOW)", "Robot hardware — connect both ESP32 boards"),
+        ("Control-board test (local)", "Control-board test — use the USB board's motor outputs"),
+    )
+    for row, (value, label) in enumerate(choices, start=2):
+        ttk.Radiobutton(body, text=label, variable=selection, value=value).grid(
+            row=row, column=0, sticky="w", pady=3)
+
+    def continue_to_workspace():
+        selected = selection.get()
+        if not selected:
+            messagebox.showinfo("Select a mode", "Choose a run mode to continue.", parent=dialog)
+            return
+        run_mode_choice.set(selected)
+        dialog.grab_release()
+        dialog.destroy()
+        window.deiconify()
+        window.lift()
+        status_text.set("Mode selected: %s. The robot remains paused until you click Start." % selected)
+        if selected != "Simulation":
+            on_run_mode_selected()
+
+    ttk.Button(body, text="Continue", command=continue_to_workspace,
+               padding=(14, 8)).grid(row=5, column=0, sticky="e", pady=(12, 0))
+    dialog.bind("<Return>", lambda _event: continue_to_workspace())
+    dialog.grab_set()
+    dialog.focus_set()
+
+
 def close_main_window():
     """Cancel the pending timer before destroying the app's windows.
 
@@ -2995,11 +3109,12 @@ window.protocol("WM_DELETE_WINDOW", close_main_window)
 refresh_serial_ports()
 window.after(2000, monitor_serial_port_changes)
 choose_next_target()
-status_text.set("Choose Simulation, Robot hardware, or Control-board test; then click Start.")
+status_text.set("Select a run mode to open the digital-twin workspace.")
 redraw()
 # after(ms, callback) queues the first animation frame 25 ms from now.
 main_after_id = window.after(FRAME_MS, update_search)
 window.after(100, poll_serial_events)
+window.after(0, choose_startup_mode)
 # mainloop() is Tkinter's event loop. It keeps the app open and processes input,
 # redraw requests, and scheduled after() callbacks until the window is closed.
 window.mainloop()

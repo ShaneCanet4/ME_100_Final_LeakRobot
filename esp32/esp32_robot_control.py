@@ -12,19 +12,85 @@ feedback. Leave calibration values unset until measured on the assembled robot.
 
 import network
 import espnow
+import neopixel
 import math
 import sys
+import uselect
+from machine import Pin
 from time import sleep_ms, ticks_ms, ticks_diff
 
-from motor_test_protocol import (
-    parse_motor_stop_message,
-    parse_motor_test_message,
-)
+# Optional Feather ESP32-S3 TFT status display, matching the control board.
+try:
+    from board_display import BoardDisplay
+    robot_display = BoardDisplay()
+    sys.stdout.write("DISPLAY_READY|TFT\n")
+except Exception as error:
+    robot_display = None
+    sys.stdout.write("DISPLAY_INIT_ERROR|%s\n" % str(error).replace("|", "/"))
+
+# Adafruit ESP32-S3 TFT Feather onboard NeoPixel. GPIO34 enables its power;
+# GPIO33 carries the pixel data signal.
+try:
+    neopixel_power = Pin(34, Pin.OUT)
+    neopixel_power.value(1)
+    radio_pixel = neopixel.NeoPixel(Pin(33, Pin.OUT), 1)
+    radio_pixel[0] = (0, 0, 0)
+    radio_pixel.write()
+except Exception as error:
+    radio_pixel = None
+    sys.stdout.write("NEOPIXEL_INIT_ERROR|%s\n" % str(error).replace("|", "/"))
+
+radio_pixel_started_ms = None
+radio_pixel_duration_ms = 250
 
 
-# Match the main-control board's channel. The main board learns this ESP32's
-# MAC from its own configured ROBOT_MAC; this robot learns the main peer from
-# the sender MAC on the first received packet.
+def flash_radio_pixel(color, duration_ms=250):
+    global radio_pixel_started_ms, radio_pixel_duration_ms
+    if radio_pixel is None:
+        return
+    try:
+        radio_pixel[0] = color
+        radio_pixel.write()
+        radio_pixel_started_ms = ticks_ms()
+        radio_pixel_duration_ms = duration_ms
+    except Exception as error:
+        sys.stdout.write("NEOPIXEL_ERROR|%s\n" % str(error).replace("|", "/"))
+
+
+def service_radio_pixel():
+    global radio_pixel_started_ms
+    if radio_pixel is None or radio_pixel_started_ms is None:
+        return
+    if ticks_diff(ticks_ms(), radio_pixel_started_ms) >= radio_pixel_duration_ms:
+        radio_pixel[0] = (0, 0, 0)
+        radio_pixel.write()
+        radio_pixel_started_ms = None
+
+
+def show_status(*lines):
+    if robot_display is not None:
+        try:
+            robot_display.show(lines)
+        except Exception as error:
+            sys.stdout.write("DISPLAY_ERROR|%s\n" % str(error).replace("|", "/"))
+
+
+# Motor-jog parsing is optional for radio ping/reply. Load it after status
+# hardware so a missing helper cannot prevent the robot receiver from starting.
+parse_motor_stop_message = None
+parse_motor_test_message = None
+try:
+    from motor_test_protocol import (
+        parse_motor_stop_message,
+        parse_motor_test_message,
+    )
+except Exception as error:
+    sys.stdout.write("MOTOR_TEST_PROTOCOL_IMPORT_ERROR|%s\n" % (
+        str(error).replace("|", "/")
+    ))
+
+
+# Fixed MAC address of the control board. Both ESP32s also use channel 1.
 WIFI_CHANNEL = 1
 MAX_RADIO_PAYLOAD = 240
 
@@ -40,6 +106,12 @@ MAX_TILE_SEGMENTS = 300
 START_X_FT = 0.5
 START_Y_FT = 0.5
 START_HEADING_DEGREES = 0.0
+main_peer_mac = b'\xB8\xF8\x62\xD7\x84\xCC'
+
+
+def format_mac(mac):
+    return ":".join("%02x" % value for value in mac)
+
 
 try:
     import motor_driver
@@ -58,8 +130,14 @@ def send_reply(radio, peer_mac, message):
     encoded = message.encode()
     if len(encoded) > MAX_RADIO_PAYLOAD:
         raise ValueError("reply exceeds ESP-NOW packet limit")
-    radio.send(peer_mac, encoded)
-    sys.stdout.write("TX " + message + "\n")
+    # Reply to the actual sender. This also makes the response path diagnose
+    # the board's observed source MAC instead of silently relying on a second
+    # copy of the configured address.
+    sent = radio.send(peer_mac, encoded)
+    sys.stdout.write("TX|%s|%s\n" % (message, str(sent)))
+    if not sent:
+        show_status("RADIO TX FAILED", message.split("|", 1)[0])
+    return sent
 
 
 def stop_motors():
@@ -70,6 +148,15 @@ def stop_motors():
 def handle_motor_test_message(radio, peer_mac, text):
     """Start or stop one short, acknowledged open-loop motor jog."""
     global active_motor_test
+    if parse_motor_stop_message is None or parse_motor_test_message is None:
+        stop_motors()
+        fields = text.split("|")
+        token = fields[1] if len(fields) > 1 else "?"
+        send_reply(
+            radio, peer_mac,
+            "MOTOR_TEST_ERR|%s|MOTOR_TEST_PROTOCOL_MISSING" % token,
+        )
+        return
     if text.startswith("MOTOR_STOP|"):
         token = "?"
         try:
@@ -84,6 +171,7 @@ def handle_motor_test_message(radio, peer_mac, text):
             elapsed = ticks_diff(ticks_ms(), active_motor_test["started_ms"])
             stop_motors()
             active_motor_test = None
+            show_status("MOTOR STOPPED", "Outputs off")
             send_reply(radio, peer_mac, "MOTOR_TEST_STOPPED|%s|%d" % (token, elapsed))
         except Exception as error:
             reason = str(error).replace("|", "/").replace(" ", "_")
@@ -105,22 +193,27 @@ def handle_motor_test_message(radio, peer_mac, text):
         if command["duty_u16"] > motor_driver.MAX_DUTY_U16:
             raise RuntimeError("DUTY_ABOVE_DRIVER_LIMIT")
 
-        motors_touched = True
-        stop_motors()
-        motor_driver.set_motors(
-            command["duty_u16"], command["direction_a"],
-            command["duty_u16"], command["direction_b"],
-        )
         active_motor_test = {
             "test_id": token,
             "started_ms": ticks_ms(),
             "duration_ms": command["duration_ms"],
             "peer_mac": peer_mac,
         }
-        send_reply(
-            radio, peer_mac,
-            "MOTOR_TEST_STARTED|%s|%d" % (token, command["duration_ms"]),
+        # Acknowledge before motor power is applied so the immediate radio
+        # reply is not exposed to the motor-start electrical transient.
+        if not send_reply(
+                radio, peer_mac,
+                "MOTOR_TEST_STARTED|%s|%d" % (token, command["duration_ms"])):
+            active_motor_test = None
+            raise RuntimeError("MOTOR_TEST_START_ACK_FAILED")
+        motors_touched = True
+        stop_motors()
+        motor_driver.set_motors(
+            command["duty_u16"], command["direction_a"],
+            command["duty_u16"], command["direction_b"],
         )
+        show_status("MOTOR JOG", "Duty %d%%" % int(command["duty_u16"] * 100 / 65535),
+                    "%d ms" % command["duration_ms"])
     except Exception as error:
         if motors_touched:
             stop_motors()
@@ -141,6 +234,7 @@ def service_motor_test(radio):
         peer_mac = active_motor_test["peer_mac"]
         stop_motors()
         active_motor_test = None
+        show_status("JOG COMPLETE", "Outputs off")
         send_reply(radio, peer_mac, "MOTOR_TEST_DONE|%s|%d" % (token, elapsed))
 
 
@@ -255,6 +349,8 @@ def service_path_execution(radio):
                      mission["segment_count"])
         last_completed_tile = completed
         send_reply(radio, job["peer_mac"], "TILE_DONE|%s|%d|%d|%d" % completed)
+        show_status("TILE COMPLETE", "Tile %d,%d" % (mission["row"], mission["column"]),
+                    "Outputs stopped")
         active_tile_mission = None
 
 
@@ -371,6 +467,7 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
             send_reply(radio, sender_mac, "RADIO_PONG|%s|%s|%s|%.4f|%.4f|%.2f" % (
                 token, path_status, pose_status, robot_pose[0], robot_pose[1], robot_pose[2]
             ))
+            show_status("RADIO LINK OK", path_status, pose_status)
             return last_done
 
         if text.startswith("MISSION_STOP|"):
@@ -412,6 +509,8 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
                 PATH_DUTY_U16 = duty
                 robot_pose = start_pose
                 robot_pose_valid = True
+                show_status("PATH CONFIGURED", "Speed %.0f mm/s" % speed,
+                            "Pose %.1f,%.1f" % (start_pose[0], start_pose[1]))
                 send_reply(radio, sender_mac, "PATH_CONFIGURED|%s|%.3f|%.3f|%d|%.2f" % (
                     token, DRIVE_SPEED_MM_S, TURN_RATE_DEG_S, PATH_DUTY_U16,
                     PATH_TRACK_WIDTH_MM,
@@ -473,6 +572,8 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
                 return last_done
             mission["next_sequence"] = 0
             active_tile_mission = mission
+            show_status("MISSION READY", "Tile %d,%d" % (mission["row"], mission["column"]),
+                        "%d segments" % mission["segment_count"])
             send_reply(radio, sender_mac, "MISSION_READY|%s|%d" % (
                 mission["mission_id"], mission["segment_count"]
             ))
@@ -510,6 +611,9 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
                 "key": key, "segment": segment, "steps": steps,
                 "step_index": 0, "peer_mac": sender_mac,
             }
+            show_status("MOVING", "Segment %d/%d" % (
+                key[1] + 1, mission["segment_count"]
+            ), "Mission " + key[0])
             send_reply(radio, sender_mac, "RECEIVED|%s|%d" % key)
             start_path_step(active_path_job)
             return last_done
@@ -532,6 +636,7 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
         active_path_job = None
         active_tile_mission = None
         reason = str(error).replace("|", "/").replace(" ", "_")
+        show_status("COMMAND ERROR", reason)
         fields = text.split("|")
         mission = fields[1] if len(fields) > 1 else "?"
         sequence = fields[2] if len(fields) > 2 else "?"
@@ -540,7 +645,15 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
 
 
 # Bring up Wi-Fi station mode and ESP-NOW on the shared radio channel.
+try:
+    network.WLAN(network.AP_IF).active(False)
+except Exception:
+    pass
 sta = network.WLAN(network.STA_IF)
+try:
+    sta.active(False)
+except Exception:
+    pass
 sta.active(True)
 try:
     sta.disconnect()
@@ -550,37 +663,97 @@ sta.config(channel=WIFI_CHANNEL)
 
 radio = espnow.ESPNow()
 radio.active(True)
+if main_peer_mac is not None:
+    try:
+        radio.add_peer(main_peer_mac, b"", WIFI_CHANNEL)
+    except Exception as error:
+        sys.stdout.write("ESPNOW_PEER_ERROR|%s\n" % str(error).replace("|", "/"))
 last_done = None
 robot_pose = (START_X_FT, START_Y_FT, START_HEADING_DEGREES)
+serial_poll = uselect.poll()
+serial_poll.register(sys.stdin, uselect.POLLIN)
 
-sys.stdout.write("ROBOT_READY|%d|%s\n" % (
-    WIFI_CHANNEL,
-    ":".join("%02x" % value for value in sta.config("mac")),
+actual_channel = sta.config("channel")
+robot_mac_text = format_mac(sta.config("mac"))
+sys.stdout.write("ROBOT_READY|%s|%s|%s\n" % (
+    str(actual_channel),
+    robot_mac_text,
+    format_mac(main_peer_mac),
 ))
+if actual_channel != WIFI_CHANNEL:
+    sys.stdout.write("WIFI_CHANNEL_ERROR|configured=%d|actual=%s\n" % (
+        WIFI_CHANNEL, str(actual_channel)))
+show_status("ROBOT READY", "CH%s PEER B8:F8:62" % str(actual_channel),
+            "D7:84:CC")
+if radio_pixel is not None:
+    sys.stdout.write("NEOPIXEL_READY|GPIO33|POWER34\n")
+    flash_radio_pixel((0, 255, 0), 400)
+    sleep_ms(400)
+    service_radio_pixel()
 
 while True:
-    received = radio.recv(0)
-    # recv(0) returns (None, None) when no packet is ready on MicroPython 1.28.
-    if received and received[0] is not None and received[1] is not None:
-        sender_mac, raw_payload = received
-        try:
-            radio.add_peer(sender_mac)
-        except Exception:
-            # The main controller may already be registered as an ESP-NOW peer.
-            pass
-        sys.stdout.write("RX " + raw_payload.decode(errors="replace") + "\n")
-        last_done = handle_radio_message(
-            radio, sender_mac, raw_payload, None, last_done
-        )
+    loop_phase = "receive"
     try:
-        service_motor_test(radio)
-        service_path_execution(radio)
+        # irecv(0) uses the reusable ESP-NOW receive buffer and returns
+        # (None, None) immediately when no packet is ready.
+        received = radio.irecv(0)
+        if received and received[0] is not None and received[1] is not None:
+            sender_mac, raw_payload = received
+            # Signal every received packet, matching the standalone receiver test.
+            flash_radio_pixel((0, 255, 255))
+            if sender_mac != main_peer_mac:
+                sys.stdout.write("RX_IGNORED|%s\n" % format_mac(sender_mac))
+                flash_radio_pixel((255, 0, 0))
+                show_status("RX REJECTED", "Got " + format_mac(sender_mac),
+                            "Need B8:F8:62:D7:84:CC")
+            else:
+                # MicroPython's bytes.decode() does not consistently support
+                # CPython's ``errors=`` keyword. Keep this compatible with the
+                # decode() call used by the command parser below.
+                loop_phase = "decode"
+                message = raw_payload.decode()
+                sys.stdout.write("RX|%s|%s\n" % (format_mac(sender_mac), message))
+                loop_phase = "display-rx"
+                show_status("RADIO RX", message)
+                loop_phase = "parse-and-reply"
+                last_done = handle_radio_message(
+                    radio, main_peer_mac, raw_payload, None, last_done
+                )
+
+        try:
+            loop_phase = "motor-service"
+            service_motor_test(radio)
+            service_path_execution(radio)
+        except Exception as error:
+            if active_path_job is not None:
+                robot_pose_valid = False
+            stop_motors()
+            active_motor_test = None
+            active_path_job = None
+            active_tile_mission = None
+            show_status("MOTION ERROR", str(error).replace("|", "/"))
+            sys.stdout.write("MOTION_SERVICE_ERROR|%s\n" % str(error).replace("|", "/"))
+        loop_phase = "usb-poll"
+        if serial_poll.poll(0):
+            command = sys.stdin.readline().strip()
+            fields = command.split("|")
+            if len(fields) == 2 and fields[0] == "PING" and fields[1]:
+                sys.stdout.write("PONG|%s\n" % fields[1])
+            elif len(fields) == 2 and fields[0] == "GET_MAC" and fields[1]:
+                sys.stdout.write("MAC|%s|%s|%d\n" % (
+                    fields[1], format_mac(sta.config("mac")), WIFI_CHANNEL))
+                show_status("USB MAC", format_mac(sta.config("mac")))
     except Exception as error:
-        if active_path_job is not None:
-            robot_pose_valid = False
-        stop_motors()
-        active_motor_test = None
-        active_path_job = None
-        active_tile_mission = None
-        sys.stdout.write("MOTION_SERVICE_ERROR|%s\n" % str(error).replace("|", "/"))
-    sleep_ms(10)
+        # Keep a malformed packet or an unexpected runtime error from killing
+        # the receiver before it can service the NeoPixel timeout.
+        sys.stdout.write("LOOP_ERROR|%s|%s\n" % (
+            loop_phase, str(error).replace("|", "/")
+        ))
+    finally:
+        try:
+            service_radio_pixel()
+        except Exception as error:
+            sys.stdout.write("NEOPIXEL_SERVICE_ERROR|%s\n" % (
+                str(error).replace("|", "/")
+            ))
+        sleep_ms(10)

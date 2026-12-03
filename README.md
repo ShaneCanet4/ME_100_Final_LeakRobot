@@ -28,7 +28,7 @@ the board does not use an `esp32/` subfolder.
 The desktop `main.py` starts paused and asks the operator to select a run mode. **Simulation** animates the map on the computer. **Robot hardware (ESP-NOW)** uses ESP-NOW (short-range peer-to-peer messages over Wi-Fi) and opens a connection and calibration popup before motion. The popup requires a matching USB PING/PONG and robot radio PONG, a measured drive calibration, and a matching start pose. The desktop then sends a tile manifest, streams one segment at a time, and marks the tile searched only after the robot returns the matching `TILE_DONE` confirmation.
 The jog panel's local motor mode sends short jog commands to the main-control Feather. The third run mode, **Control-board test (local)**, exercises a complete one-tile UI transaction on that same board without the robot ESP32 or ESP-NOW. After USB PING/PONG, the app requests `FAKE_ROBOT|ON`, waits for `MODE|FAKE_ROBOT|ON`, sends `MISSION_START` and one `SEG` at a time, then waits for `TILE_DONE` before marking that tile searched. The board executes each segment as short 30% duty motor pulses and returns `MISSION_READY`, `RECEIVED`, `DONE`, and `TILE_DONE` over USB. The app then sends `FAKE_ROBOT|OFF` and waits for its acknowledgement before reporting radio-bridge mode. The serial activity log shows each request and reply.
 
-The toolbar's **Speed** selector changes only the computer animation rate; it does not change robot PWM or the calibration duty.
+The toolbar's **Speed** selector changes only the computer animation rate; it does not change robot PWM or the calibration duty. The main window's **Read MAC address of the USB-connected ESP32** box reads the address and Wi-Fi channel for whichever supported board is selected on USB. Connect and identify that board first; the robot receiver and control bridge both answer `GET_MAC|token` with `MAC|token|address|channel`.
 
 This is a bounded signal and UI integration test, not calibrated travel: each turn/drive segment is capped at 500 ms, and a timer can confirm completion even if a motor only buzzes or stalls. The map advances on the matching final token by design; visually inspect the motors separately. This mode runs only one tile per app session. For this mode, copy `esp32/main_control_motor_driver.py` and `esp32/motor_test_protocol.py` to the main-control board root in addition to the normal bridge and display modules.
 
@@ -50,10 +50,11 @@ This is a bounded signal and UI integration test, not calibrated travel: each tu
    as **`main.py`** so MicroPython starts the bridge after reset. If it is only
    run from Thonny, the bridge stops when the session is interrupted and the
    board returns to the `>>>` Python prompt.
-   In `esp32_main_control.py`, set `WIFI_CHANNEL` to the robot's channel and
-   replace `ROBOT_MAC` with the robot's six-byte address, for example
-   `b'\\x24\\x6F\\x28\\xAA\\xBB\\xCC'`.
-3. Reset the board. Confirm the serial output prints `READY|channel|mac` and
+   The peer MACs are hard-coded: robot `d0:cf:13:09:84:48`, control board
+   `b8:f8:62:d7:84:cc`. Both firmware files use `WIFI_CHANNEL = 1`; the
+   control board pings the robot and the robot replies directly to the fixed
+   control-board peer address.
+3. Reset the board. Confirm the serial output prints `READY|channel|own_mac|robot_mac` and
    stays in the bridge loop (there should be no `>>>` prompt). It initializes the built-in
    240×135 ST7789 display using the Feather ESP32-S3 TFT pins shown in the
    provided pinout: power GPIO21, CS GPIO7, DC GPIO39, reset GPIO40,
@@ -130,10 +131,18 @@ path** to send planner output.
 Copy `esp32/esp32_robot_control.py`, `esp32/motor_driver.py`, and
 `esp32/motor_test_protocol.py` to the robot ESP32 root using Thonny. Save
 `esp32_robot_control.py` on that board as `/main.py` so the new
-`PATH_CONFIG` calibration command is available after reset. `robot_motion.py`
-is an offline geometry helper and is not required by this firmware. Set both ESP32s to the same `WIFI_CHANNEL`; the main board also needs
-the robot's MAC in `ROBOT_MAC`. The robot learns the main board's MAC from its
-first radio packet.
+`PATH_CONFIG` calibration command is available after reset. Set both ESP32s to
+the same `WIFI_CHANNEL`. The hard-coded peer addresses are robot
+`d0:cf:13:09:84:48` and control board `b8:f8:62:d7:84:cc`. For an
+Adafruit ESP32-S3 TFT Feather robot board, also copy
+`board_display.py`, `st7789py.py`, and `vga1_16x32.py` to the device root for
+on-screen status. On this Feather, the built-in NeoPixel flashes cyan when a
+radio packet arrives from the configured control MAC and red for a packet from
+another MAC. If `motor_test_protocol.py` is missing, the receiver still starts
+for radio pings but reports `MOTOR_TEST_PROTOCOL_IMPORT_ERROR`; motor jogs then
+return `MOTOR_TEST_PROTOCOL_MISSING`. Copy that module to the device root to
+restore jog commands. `robot_motion.py` is an offline geometry helper and is
+not required by this firmware.
 
 Robot hardware mode has a two-hop startup check. The desktop first identifies
 the main-control board over USB with matching `PING|token` / `PONG|token`. It
@@ -243,8 +252,9 @@ under the same supply, floor, and robot load intended for operation.
 ### Robot ESP32 radio and motor jog test
 
 Open **Robot control / communication test** after connecting to the main-control
-ESP32. **Ping robot radio** sends a token to the robot MAC configured in
-`esp32_main_control.py`; a matching `RADIO_PONG` confirms the packet round trip.
+ESP32. **Ping robot radio** sends a token to the hard-coded robot MAC; the robot
+replies to the hard-coded control-board MAC. A matching `RADIO_PONG` confirms
+the packet round trip.
 The motor jog controls send bounded packets in this format:
 
 ```text
@@ -399,15 +409,14 @@ reader and port selection.
 
 #### 4. Connect and calibrate the robot hardware
 
-This check needs both ESP32 boards powered and configured on the same Wi-Fi
-channel, with the robot MAC set in `esp32/esp32_main_control.py`.
+This check needs both ESP32 boards powered and set to the same Wi-Fi channel.
 
 1. Select **Robot hardware (ESP-NOW)**. In the popup select the main-control
    board's COM port, click **Connect + identify**, and wait for the matching
    USB `PING` / `PONG` token.
-2. Click **Verify robot radio connection**. Confirm a matching
-   `RADIO_PING` / `RADIO_PONG`. `PATH_NOT_CONFIGURED` is an expected connection
-   success when no calibration has been supplied yet.
+2. After USB identification, the app automatically pings the hard-coded robot
+   address `d0:cf:13:09:84:48`. Use **Retry robot radio ping** if needed.
+   `PATH_NOT_CONFIGURED` is expected until calibration is supplied.
 3. Put the robot on a clear, level straight path. Press **Run 75% drive
    calibration pulse** and confirm the movement warning. Both motors run
    forward at 75% PWM for 1500 ms. Keep the physical motor supply disconnect

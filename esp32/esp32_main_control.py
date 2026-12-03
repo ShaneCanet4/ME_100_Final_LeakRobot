@@ -29,9 +29,9 @@ from time import ticks_ms, ticks_diff
 from board_display import BoardDisplay
 
 
-# Set these to match the robot ESP32.
+# Fixed peer address for the robot board.
 WIFI_CHANNEL = 1
-ROBOT_MAC = b'\xAA\xBB\xCC\xDD\xEE\xFF'
+ROBOT_MAC = b'\xD0\xCF\x13\x09\x84\x48'
 MAX_RADIO_PAYLOAD = 240
 SERIAL_POLL_MS = 10
 LOCAL_PATH_TEST_DUTY_U16 = 19660  # 30%; short signal test, not calibrated travel.
@@ -89,7 +89,15 @@ except Exception as error:
     write_pc("DISPLAY_ERROR|%s" % str(error).replace("|", "/"))
 
 # Enable STA mode and select the channel shared with the robot ESP32.
+try:
+    network.WLAN(network.AP_IF).active(False)
+except Exception:
+    pass
 sta = network.WLAN(network.STA_IF)
+try:
+    sta.active(False)
+except Exception:
+    pass
 sta.active(True)
 try:
     sta.disconnect()
@@ -100,15 +108,22 @@ sta.config(channel=WIFI_CHANNEL)
 # Activate ESP-NOW and register the robot as a peer.
 radio = espnow.ESPNow()
 radio.active(True)
-radio.add_peer(ROBOT_MAC)
-
+try:
+    radio.add_peer(ROBOT_MAC, b"", WIFI_CHANNEL)
+except Exception as error:
+    write_pc("ESPNOW_PEER_ERROR|%s" % str(error).replace("|", "/"))
 # Poll USB serial without blocking ESP-NOW message reception.
 serial_poll = uselect.poll()
 serial_poll.register(sys.stdin, uselect.POLLIN)
 
-ready_line = "READY|%d|%s" % (WIFI_CHANNEL, mac_to_text(ROBOT_MAC))
+actual_channel = sta.config("channel")
+ready_line = "READY|%d|%s|%s" % (actual_channel, mac_to_text(sta.config("mac")),
+                                   mac_to_text(ROBOT_MAC))
 write_pc(ready_line)
-show_status("Ready ch %d" % WIFI_CHANNEL)
+if actual_channel != WIFI_CHANNEL:
+    write_pc("WIFI_CHANNEL_ERROR|configured=%d|actual=%s" % (
+        WIFI_CHANNEL, str(actual_channel)))
+show_status("Ready ch %s" % str(actual_channel))
 show_status("Robot " + mac_to_text(ROBOT_MAC))
 
 
@@ -376,6 +391,9 @@ while True:
     # timeout sentinel as a real robot message.
     if received and received[0] is not None and received[1] is not None:
         sender_mac, raw_payload = received
+        if sender_mac != ROBOT_MAC:
+            write_pc("RX_IGNORED|%s" % mac_to_text(sender_mac))
+            continue
         try:
             robot_text = raw_payload.decode().strip()
         except Exception:
@@ -399,6 +417,12 @@ while True:
                 show_status("USB: " + command)
                 write_pc(response)
                 show_status("USB: " + response)
+                continue
+
+            if len(fields) == 2 and fields[0] == "GET_MAC" and fields[1]:
+                write_pc("MAC|%s|%s|%d" % (
+                    fields[1], mac_to_text(sta.config("mac")), WIFI_CHANNEL))
+                show_status("USB MAC " + mac_to_text(sta.config("mac")))
                 continue
 
             if len(fields) == 2 and fields[0] == "FAKE_ROBOT" and fields[1] in ("ON", "OFF"):
