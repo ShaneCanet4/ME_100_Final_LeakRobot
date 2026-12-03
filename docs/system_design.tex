@@ -546,6 +546,54 @@ Then test the normal robot radio and tile-completion protocol independently:
 
 A successful USB PING/PONG, local-mode confirmation, radio pong, \texttt{MISSION\_READY}, segment \texttt{DONE}, or tile \texttt{TILE\_DONE} is evidence about a specific software, communication, or scheduled-execution layer, not proof of physical arrival. For this feature, validation must separately cover the selected desktop run mode, both communication hops, manifest and sequence matching, correctly wired individual motor channels, the measured straight displacement and derived pivot estimate, observed wheel movement, and observed stopping behavior. Record the measured results; do not mark physical search validation complete based on protocol acknowledgements alone.
 
+\section{Integration Troubleshooting and Lessons Learned}
+
+The first hardware integration exposed several failures that looked similar from the desktop: a command could appear in the PC log without a robot reply, a NeoPixel could light without the receiver finishing the packet, and a motor could move even when the desktop reported no completion. The useful debugging method was to separate the communication and actuation stages. A USB PING/PONG checks the computer-to-control-board serial connection. A radio PONG checks a round trip between the two ESP32 boards. A motor movement checks that a motor command reached the robot driver and produced mechanical output. None of these checks alone proves that every later acknowledgement returned to the desktop.
+
+\subsection{Addressed radio communication}
+
+The project uses fixed ESP-NOW peer addresses on Wi-Fi channel 1: the robot is \texttt{d0:cf:13:09:84:48}, and the control board is \texttt{b8:f8:62:d7:84:cc}. The control board sends to the robot address. The robot accepts commands only when the sender address matches the configured control-board address, then replies to that sender. This makes the exchange specific to the configured peers rather than accepting commands from any nearby ESP32. A matching \texttt{RADIO\_PONG} is evidence that the addressed robot received the ping and returned a response. It is a MAC-address check, not cryptographic authentication.
+
+During troubleshooting, the robot display showed \texttt{RADIO LINK OK} and \texttt{PATH\_NOT\_CONFIGURED}, while the desktop received a matching \texttt{RADIO\_PONG}. This meant radio communication was working; \texttt{PATH\_NOT\_CONFIGURED} meant the robot had not yet received measured drive calibration. Treating that status as a radio failure would have sent debugging in the wrong direction.
+
+\subsection{Why the receiver lit cyan and then stopped replying}
+
+The receiver intentionally flashed the NeoPixel as soon as it removed a packet from the ESP-NOW receive queue. In the old robot script, the next logging step called \texttt{raw\_payload.decode(errors="replace")}. That keyword form is familiar in desktop CPython, but the MicroPython 1.28 implementation on the robot did not accept it. The call raised a \texttt{TypeError} after the LED had already flashed and before the command parser could recognize \texttt{RADIO\_PING} or send \texttt{RADIO\_PONG}. In sequence, the LED therefore proved that a packet arrived, while the exception prevented the later parsing and reply stages from running.
+
+The receiver was changed to use the supported \texttt{raw\_payload.decode()} form. Its main loop now reports the stage of an unexpected error and services the LED timeout in a \texttt{finally} block. The timeout matters because code that turns an LED off only at the bottom of a loop will never reach that line if an exception exits the loop body. The guarded loop keeps the receiver alive, reports the exception, and still attempts to turn the LED off.
+
+Thonny added a second source of confusion. Its \texttt{\%Run -c \$EDITOR\_CONTENT} command executes the current editor buffer; it does not prove that the same buffer was saved to the board as \texttt{/main.py}. An older editor buffer can therefore keep running an old bug after a corrected workspace file exists. The robot's startup lines \texttt{DISPLAY\_READY|TFT}, \texttt{ROBOT\_READY}, and \texttt{NEOPIXEL\_READY} provide visible evidence about which setup steps the running firmware reached. Deploy the current file to the device root as \texttt{/main.py}, reset, and compare those startup lines before interpreting later behavior.
+
+\subsection{Motor motion without a desktop acknowledgement}
+
+The robot later displayed a successful radio link, and the wheels moved during the bounded motor jog, but the desktop did not receive \texttt{MOTOR\_TEST\_STARTED} or \texttt{MOTOR\_TEST\_DONE}. Wheel movement establishes that the motor-test command reached the robot and that the output stage drove the motors. It does not establish that the reply reached the control board or was relayed over USB. The ping success establishes that the reverse radio path worked while the motors were idle; it does not prove the path remains reliable during a motor pulse.
+
+One possible cause is electrical interference or a supply transient when motor current begins. This is a hypothesis, not a confirmed diagnosis. To reduce that exposure, the firmware was changed to send the immediate \texttt{MOTOR\_TEST\_STARTED} acknowledgement before enabling motor outputs. The firmware also records the ESP-NOW send result, and the completion reply is sent after the timed jog stops the outputs. Hardware validation should confirm that the desktop receives both replies. A successful send result in the robot log is useful evidence, but the desktop's matching \texttt{RX} line is the end-to-end confirmation.
+
+The Windows \texttt{ClearCommError failed} message is a separate USB serial-port problem. It means the desktop serial backend lost or could not query the COM-port connection; it is not an ESP-NOW packet or motor-driver error. The COM port can be reopened and USB PING/PONG checked independently. Thonny and the desktop application must not hold the same COM port open at the same time. A successful USB PING/PONG checks the serial hop only; the radio ping must still be checked separately.
+
+\subsection{Desktop percent-formatting error}
+
+The setup window also crashed while displaying a message containing \texttt{75\%}. Python's old-style string formatting uses the percent character to introduce a substitution, such as \texttt{\%s} or \texttt{\%d}. In a string that is later formatted with values, a literal percent sign must be written as \texttt{\%\%}. Without that escape, Python interprets the percent sign in ``75\% drive'' as another formatting instruction and raises \texttt{TypeError: not enough arguments for format string}. The displayed message now uses the escaped form and appears to the user as ``75\% drive calibration.'' This was a desktop presentation error; it did not indicate a radio or calibration calculation failure.
+
+\subsection{H-bridge supply and motor-current lesson}
+
+An early motor-power attempt used a rectangular 9 V battery with the H-bridge. It did not provide enough current for the motors to start reliably, so a four-AA battery pack was used instead. The important distinction is that a battery's printed voltage does not tell the whole story. A motor needs current to create torque, and its startup or stall current can be much higher than its current while already spinning. A small 9 V battery has relatively high internal resistance and limited current capability. Under a large load, its terminal voltage falls approximately as
+\[
+V_{\mathrm{terminal}}=V_{\mathrm{open\ circuit}}-I R_{\mathrm{internal}},
+\]
+where $I$ is the motor current and $R_{\mathrm{internal}}$ is the battery's internal resistance. If the voltage sags too far, the motor may buzz or stall instead of turning.
+
+The H-bridge also loses some voltage internally. The motor therefore receives less than the battery's loaded terminal voltage. For a PWM duty ratio $q$, a rough average estimate is
+\[
+V_{\mathrm{motor,avg}}\approx q\left(V_{\mathrm{terminal}}-V_{\mathrm{bridge\ drop}}\right).
+\]
+This is only an approximation: startup current, battery sag, driver heating, motor load, and PWM switching affect the real waveform. A four-cell AA pack generally has lower internal resistance and can supply more motor current than a small rectangular 9 V battery, but its total voltage depends on cell chemistry and charge. Four alkaline cells are nominally about $6\,\mathrm{V}$; four nickel-metal-hydride cells are nominally about $4.8\,\mathrm{V}$. Check the motor and H-bridge ratings for the exact pack before use. A higher-current pack is not automatically safe if its voltage is too high.
+
+The ESP32 GPIO pins provide direction and PWM logic to the H-bridge; they do not supply motor power. The motor battery connects to the H-bridge motor-supply input, and the ESP32 ground and driver ground need a common reference unless the exact driver provides galvanic isolation. Keep motor current out of the ESP32's 3.3 V rail. Begin with short, low-duty tests, raise the wheels off the surface, test one channel at a time, and keep a physical battery disconnect within reach. If the ESP32 resets when a motor starts, investigate supply sag, ground wiring, and motor noise before changing radio parsing code.
+
+These failures were resolved at different layers: the receiver's MicroPython decoding bug was a software-runtime issue; the literal-percent crash was a desktop string-formatting issue; the missing motor acknowledgement remains a hardware communication behavior to verify after the firmware change; and the weak 9 V source was a power-delivery limitation. Keeping those layers separate makes each symptom point to a smaller, testable part of the system.
+
 \section{Current Scope and Next Engineering Steps}
 
 The current prototype demonstrates map routing, tile-level coverage geometry, coordinate transformations, pivot-and-drive command generation, a serial/radio communication path, and mission completion handling. It does not yet demonstrate validated autonomous leak inspection on a physical robot.
