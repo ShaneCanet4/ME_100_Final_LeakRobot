@@ -1595,12 +1595,12 @@ def open_hardware_setup():
     hardware_setup_pulse_button.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 8))
     ttk.Label(calibration_frame, text="Measured front-point travel (cm):").grid(
         row=2, column=0, sticky="w")
-    hardware_setup_distance_var = tk.StringVar()
+    hardware_setup_distance_var = tk.StringVar(value="28.914")
     ttk.Entry(calibration_frame, textvariable=hardware_setup_distance_var, width=12).grid(
         row=2, column=1, padx=(6, 18), sticky="w")
     ttk.Label(calibration_frame, text="Wheel-center spacing (cm):").grid(
         row=2, column=2, sticky="w")
-    hardware_setup_track_var = tk.StringVar()
+    hardware_setup_track_var = tk.StringVar(value="18.598")
     ttk.Entry(calibration_frame, textvariable=hardware_setup_track_var, width=12).grid(
         row=2, column=3, padx=(6, 0), sticky="w")
     hardware_setup_apply_button = ttk.Button(
