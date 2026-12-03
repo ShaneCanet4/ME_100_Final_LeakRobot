@@ -194,7 +194,7 @@ stopped; the coordinates remain open-loop estimates. Battery sag, friction,
 load, startup delay, and motor mismatch can change actual travel. The desktop's
 Robot hardware setup popup measures speed at the selected hardware limit of 75%
 PWM and sends replacement values to the robot for the current firmware
-session. The firmware boots with defaults of 192.120 mm/s drive speed,
+session. The firmware boots with defaults of 192.760 mm/s drive speed,
 185.980 mm wheel track, 75% PWM, and start pose (0.5 ft, 0.5 ft, 0 degrees).
 Runtime overrides reset when the robot restarts and the source-code defaults
 return. Recalibrate when the supply, floor, load, or motor setup changes. RAM
@@ -425,7 +425,7 @@ This check needs both ESP32 boards powered and set to the same Wi-Fi channel.
    Expect `PATH_READY|POSE_VALID` with the current firmware defaults. A
    `PATH_NOT_CONFIGURED` status means the robot firmware or motor-driver setup
    needs inspection.
-3. Defaults are 192.120 mm/s, 185.980 mm wheel track, 75% PWM, and start pose
+3. Defaults are 192.760 mm/s, 185.980 mm wheel track, 75% PWM, and start pose
    (0.5 ft, 0.5 ft, 0 degrees). If conditions changed or those values are
    unsuitable, put the robot on a clear, level straight path and press **Run 75% drive
    calibration pulse** and confirm the movement warning. Both motors run

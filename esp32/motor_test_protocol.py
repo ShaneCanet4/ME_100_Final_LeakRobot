@@ -6,7 +6,7 @@ MAX_MOTOR_TEST_DURATION_MS = 1500
 
 # Last measured robot calibration, used as the boot default until an operator
 # replaces it with a new PATH_CONFIG measurement.
-DEFAULT_DRIVE_SPEED_MM_S = 192.120
+DEFAULT_DRIVE_SPEED_MM_S = 192.760
 DEFAULT_TRACK_WIDTH_MM = 185.980
 DEFAULT_PATH_DUTY_U16 = 49151
 DEFAULT_START_X_FT = 0.5
