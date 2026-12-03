@@ -164,12 +164,12 @@ Transit cells are only used to get to the selected target. They are not marked a
 
 The nominal floor tile is $12\,\mathrm{in}\times12\,\mathrm{in}$. The modeled robot body is $7\,\mathrm{in}\times5\,\mathrm{in}$. Its forward direction lies along the $5\,\mathrm{in}$ side, so the $7\,\mathrm{in}$ dimension is perpendicular to forward motion.
 
-For the zigzag pattern, the $7\,\mathrm{in}$ transverse dimension is treated as the nominal coverage swath. The planner uses two parallel passes separated by $5\,\mathrm{in}$. The overlap between the two nominal swaths is therefore
+For the zigzag pattern, the $7\,\mathrm{in}$ transverse dimension is treated as the nominal coverage swath, denoted $w_{\mathrm{swath}}$. The planner uses two parallel passes whose centerlines are separated by $\Delta=5\,\mathrm{in}$. The overlap width $w_{\mathrm{overlap}}$ between the two nominal swaths is therefore
 \[
 w_{\mathrm{overlap}}=w_{\mathrm{swath}}-\Delta
 =7\,\mathrm{in}-5\,\mathrm{in}=2\,\mathrm{in}.
 \]
-This is equivalent to a $1\,\mathrm{in}$ overlap on either side of the lane center spacing. The two passes cover a nominal width of
+This is equivalent to a $1\,\mathrm{in}$ overlap on either side of the lane center spacing. The combined nominal width covered by both passes is denoted $w_{\mathrm{covered}}$:
 \[
 w_{\mathrm{covered}}=7\,\mathrm{in}+5\,\mathrm{in}=12\,\mathrm{in}.
 \]
@@ -206,7 +206,7 @@ The global map uses feet. The map origin is at the upper-left corner, with $+x$ 
 \[
 x=c+u,\qquad y=r+v.
 \]
-This is why a tile center is located at $(c+0.5,r+0.5)$.
+Here $r$ and $c$ are the tile's zero-based row and column, $u$ and $v$ are normalized local coordinates within that tile, and $x$ and $y$ are global coordinates in feet. This is why a tile center is located at $(c+0.5,r+0.5)$.
 
 For two consecutive global waypoints $(x_i,y_i)$ and $(x_{i+1},y_{i+1})$, the displacement is
 \[
@@ -219,15 +219,15 @@ L_i=\sqrt{(\Delta x_i)^2+(\Delta y_i)^2},
 \qquad
 \theta_i=\operatorname{atan2}(\Delta y_i,\Delta x_i).
 \]
-The heading is measured from the positive $x$ axis. Since the map's positive $y$ direction points down, positive angular rotation corresponds to clockwise rotation on the displayed map.
+Here $i$ identifies the first waypoint in a consecutive pair; each $x_i$ and $y_i$ is a map coordinate in feet. The quantities $\Delta x_i$ and $\Delta y_i$ are the horizontal and vertical changes in feet, $L_i$ is the straight-line distance in feet, and $\theta_i$ is the desired heading in radians. The function $\operatorname{atan2}(\Delta y_i,\Delta x_i)$ returns the angle from the positive $x$ axis while preserving the signs of both displacements. Since the map's positive $y$ direction points down, positive angular rotation corresponds to clockwise rotation on the displayed map.
 
-If the robot's current heading is $\theta_{i-1}$, the required pivot is the shortest signed angular difference:
+If the robot's current heading at waypoint $i-1$ is $\theta_{i-1}$ radians, the required pivot $\Delta\theta_i$ is the shortest signed angular difference:
 \[
 \Delta\theta_i=
 \operatorname{wrap}_{[-\pi,\pi)}
 (\theta_i-\theta_{i-1}).
 \]
-The motion-command vector stores this as a pivot angle, target position, desired global heading, and forward distance. It is a high-level movement description. It is not a direct list of motor PWM values or run times.
+The symbol $\pi$ is the ratio of a circle's circumference to its diameter, and $\operatorname{wrap}_{[-\pi,\pi)}$ shifts an angle by full rotations until it lies between $-\pi$ inclusive and $\pi$ exclusive. Thus $\Delta\theta_i$ is the shortest signed pivot in radians. The motion-command vector stores this pivot, target position, desired global heading, and forward distance. It is a high-level movement description, not a direct list of motor PWM values or run times.
 
 \section{Differential-Drive Physics and Open-Loop Motor Control}
 
@@ -235,7 +235,7 @@ The planner represents motion as a sequence of geometric segments: pivot in plac
 
 \subsection{From Waypoints to Wheel Motion}
 
-For consecutive waypoints $(x_i,y_i)$ and $(x_{i+1},y_{i+1})$, calculate
+For consecutive waypoints $(x_i,y_i)$ and $(x_{i+1},y_{i+1})$, where the coordinates are in feet and $i$ is the first waypoint index, calculate
 \[
 \Delta x=x_{i+1}-x_i,\qquad \Delta y=y_{i+1}-y_i,
 \]
@@ -243,19 +243,34 @@ For consecutive waypoints $(x_i,y_i)$ and $(x_{i+1},y_{i+1})$, calculate
 d=\sqrt{(\Delta x)^2+(\Delta y)^2},\qquad
 \theta_{\mathrm{target}}=\operatorname{atan2}(\Delta y,\Delta x).
 \]
-The required turn is the shortest signed difference between the target heading and the robot's estimated current heading. With the map's positive $y$ axis pointing down, a positive turn is clockwise on the map.
+Here $\Delta x$ and $\Delta y$ are the changes in feet, $d$ is their straight-line distance in feet, and $\theta_{\mathrm{target}}$ is the target heading in radians. The required turn is the shortest signed difference between this target heading and the robot's estimated current heading. With the map's positive $y$ axis pointing down, a positive turn is clockwise on the map.
 
-Let $b$ be the distance between the left and right wheel centerlines (track width). An ideal in-place pivot through angle $\theta$ requires each wheel to travel an arc of magnitude
+Let $b$ be the distance between the left and right wheel centerlines (track width), and let $\theta$ be the requested in-place pivot angle in radians. The magnitudes of the left-wheel arc length $s_L$ and right-wheel arc length $s_R$ are
 \[
 |s_L|=|s_R|=\frac{b}{2}|\theta|,
 \]
-with opposite wheel directions. For a straight drive of distance $d$, both wheels run forward together. These equations describe ideal differential-drive geometry; actual turns and distances will differ due to wheel slip and mismatched motors.
+The arc lengths $s_L$ and $s_R$ use the same length units as track width $b$; both wheels travel in opposite directions for an in-place pivot. For a straight drive of distance $d$, both wheels run forward together. These equations describe ideal differential-drive geometry; actual turns and distances will differ due to wheel slip and mismatched motors.
+
+\subsection{Why equal motor commands can still make the robot curve}
+
+The robot can curve even when the firmware sends the same PWM duty to both sides. Equal duty means the H-bridge receives equal timing commands; it does not guarantee equal wheel speed. Small brushed motors can differ in speed, and the two sides can have different friction, wheel diameter, gearbox drag, wiring resistance, or H-bridge voltage loss. In a differential-drive model, let $v_L$ and $v_R$ be the measured forward linear speeds of the left and right wheels in the same units, and let $b$ be the distance between their centerlines in those same length units. The robot's forward speed $v_{\mathrm{center}}$ and angular rate $\omega$ are approximately
+\[
+v_{\mathrm{center}}=\frac{v_L+v_R}{2},\qquad
+\omega=\frac{v_L-v_R}{b}.
+\]
+Here $v_{\mathrm{center}}$ is the speed of the midpoint between the wheels, and $\omega$ is the rotation rate in radians per second when the wheel speeds are in metres per second and $b$ is in metres. A positive or negative sign indicates turn direction under the chosen coordinate convention. If the left wheel is faster, the robot curves toward the slower right wheel; if the right wheel is faster, it curves toward the slower left wheel.
+
+The two motors may also draw different currents, but current alone does not identify which side is faster. For a brushed motor, current is strongly related to torque and load; a wheel that is rubbing or carrying more load may draw more current while turning more slowly. Motor-to-motor speed variation can also occur with the same applied voltage. These effects are normal enough that straight travel should be checked and calibrated for the actual pair of motors; encoders allow software to measure and correct wheel-speed differences (see the motor selection and stall-current guidance from \href{https://www.pololu.com/docs/0J73/4.1}{Pololu}).
+
+For a basic diagnosis, lift the drive wheels, apply the same short low-duty command to both, and compare their rotations using a visible mark or slow-motion video. Then test each motor separately, check that both wheels and gearboxes turn freely by hand with power removed, inspect tire diameter and rubbing, and compare the voltage at each motor output while it is running. If current is measured, place a meter in series with one motor branch at a time and use a range rated for motor startup current; never place a current meter directly across the battery. A speed measurement tells which wheel is causing the curve. Current and voltage measurements help identify electrical or mechanical loading that may explain it.
+
+For this equation, the map's $+y$-down coordinate system defines positive $\omega$ as clockwise rotation.
 
 \subsection{Open-Loop Run-Time Estimate}
 
 PWM (pulse-width modulation) is the control waveform to the motor driver's ENA/ENB or equivalent inputs. The battery supplies motor power to the driver's motor-supply terminals; the ESP32 sends low-voltage direction and PWM logic signals to the driver. ENA and ENB commonly enable or PWM the two motor channels, but the exact pin behavior depends on the selected driver board. The motors connect to the driver's output terminals, not directly to ESP32 GPIO pins. The controller ground and driver logic ground must be connected as required by that board's datasheet.
 
-For a PWM duty ratio $q$ between 0 and 1, the average motor voltage is approximately
+Let $q$ be the PWM duty ratio, the fraction of each switching period for which the driver's motor output is on; $q$ ranges from 0 to 1. Let $V_{\mathrm{battery}}$ be the motor supply voltage at the H-bridge input under load. Ignoring the bridge's internal voltage loss for this first approximation, the motor's average applied voltage $V_{\mathrm{motor,avg}}$ is
 \[
 V_{\mathrm{motor,avg}}\approx qV_{\mathrm{battery}}.
 \]
@@ -267,25 +282,32 @@ After connection checks, the operator explicitly starts a bounded calibration mo
 \[
 v=\frac{10d_{\mathrm{cm}}}{t_{\mathrm{ms}}/1000}.
 \]
-The factor 10 converts centimetres to millimetres. For example, 30 cm in 1500 ms gives $300/1.5=200\,\mathrm{mm/s}$.
+In this formula, $d_{\mathrm{cm}}$ is the measured front-point travel in centimetres, $t_{\mathrm{ms}}$ is the elapsed calibration time in milliseconds, and $v$ is the resulting average forward speed in millimetres per second. The factor 10 converts centimetres to millimetres, and division by 1000 converts milliseconds to seconds. For example, 30 cm in 1500 ms gives $300/1.5=200\,\mathrm{mm/s}$.
 
-The robot uses a differential-drive model. In a straight path, its two wheels are assumed to have the same speed $v$. In an in-place turn, one wheel moves forward and the other backward. If $b$ is the wheel track in millimetres, the estimated angular speed is
+The robot uses a differential-drive model. In a straight path, its two wheels are assumed to have the same linear speed $v$ in millimetres per second. In an in-place turn, one wheel moves forward and the other backward. If $b$ is the wheel track in millimetres, the estimated angular speed $\omega_{\mathrm{deg/s}}$, in degrees per second, is
 \[
 \omega_{\mathrm{deg/s}}=\frac{2v}{b}\frac{180}{\pi}.
 \]
-The factor $2v/b$ is the angular rate in radians per second; multiplying by $180/\pi$ converts radians to degrees. The path executor estimates durations using $T_{\mathrm{drive}}=d/v$ for distance $d$ and $T_{\mathrm{pivot}}=|\theta|/\omega$ for turn angle $\theta$. As an example, a 0.5 ft straight segment is 152.4 mm; at 200 mm/s, its estimated motor-on time is $152.4/200=0.762$ seconds.
+The factor $2v/b$ is the angular rate in radians per second; multiplying by $180/\pi$ converts radians to degrees. The path executor estimates the drive duration $T_{\mathrm{drive}}$ in seconds from the segment distance $d_{\mathrm{mm}}$ in millimetres and speed $v$ in millimetres per second. It estimates pivot duration $T_{\mathrm{pivot}}$ in seconds from the absolute requested pivot angle $|\theta_{\mathrm{deg}}|$ in degrees and angular speed $\omega_{\mathrm{deg/s}}$ in degrees per second:
+\[
+T_{\mathrm{drive}}=\frac{d_{\mathrm{mm}}}{v},\qquad
+T_{\mathrm{pivot}}=\frac{|\theta_{\mathrm{deg}}|}{\omega_{\mathrm{deg/s}}}.
+\]
+The command angle is converted to degrees for this time calculation so its units match the measured angular rate. As an example, a 0.5 ft straight segment is 152.4 mm; at 200 mm/s, its estimated motor-on time is $152.4/200=0.762$ seconds.
 
 These values describe average motion during the calibration pulse, not a motor law. Real speed is not perfectly constant: startup time, battery voltage, motor-driver losses, floor friction, payload, wheel slip, and differences between motors all matter. A single measurement gives a rough first estimate. Repeated trials at the same supply and surface should be recorded before relying on paths. The user must return the robot to the map's marked starting pose after the pulse. The app sends the measured speed, track width, 75 percent duty, and that confirmed start pose to the robot in a \texttt{PATH\_CONFIG} message. The robot stores these values in RAM, replies \texttt{PATH\_CONFIGURED}, and the app repeats the radio check. A robot reset clears this runtime calibration, so the setup and measurement must be repeated after reboot.
 
 \subsection{What the Motor-Voltage Model Means}
 
-A brushed DC motor's applied voltage is shared between electrical resistance, changing current, and the voltage generated as the motor spins:
+A brushed DC motor's applied terminal voltage $V_{\mathrm{motor}}$ is shared between the winding's electrical resistance, the voltage associated with changing current, and the voltage generated as the motor spins:
 \[
 V_{\mathrm{motor}}=Ri+L\frac{di}{dt}+K_e\omega,\qquad \tau=K_ti.
 \]
-Here $i$ is motor current, $\omega$ is shaft speed, and $\tau$ is motor torque. In plain terms, motor voltage influences speed, but the load and current determine how the motor responds. Voltage is not a distance measurement. DCLAR's open-loop plan uses a timed run based on a measured speed; it does not infer travel distance from the battery voltage.
+Here $R$ is winding resistance in ohms, $i$ is winding current in amperes, $L$ is winding inductance in henries, and $di/dt$ is how quickly current changes with time. The product $K_e\omega$ is the motor's back electromotive force: $K_e$ is the back-EMF constant and $\omega$ is shaft angular speed in radians per second. The second relation says motor torque $\tau$ in newton-metres is proportional to current; $K_t$ is the motor torque constant in newton-metres per ampere. In plain terms, motor voltage influences speed, while load and current determine the motor's response. Voltage is not a distance measurement. DCLAR's open-loop plan uses a timed run based on measured speed; it does not infer travel distance from battery voltage.
 
-A nominal $9\,\mathrm{V}$ battery is only suitable if its output can support the motor's operating and startup/stall current, and if its voltage and current are within the motor-driver ratings. The battery connects to the driver's motor-supply input, not an ESP32 pin. No particular battery, motor-driver board, PWM duty, or timing calibration has been selected or validated in this repository.
+A nominal $9\,\mathrm{V}$ battery is suitable only if its output can support the motor's operating and startup/stall current, and if its voltage and current are within the motor-driver ratings. The battery connects to the driver's motor-supply input, not an ESP32 pin. The integration team's observed 9 V battery problem and four-AA replacement are described in the troubleshooting section below; the exact cell chemistry and measured loaded voltage were not recorded.
+
+In the derivative $di/dt$, $t$ is elapsed time in seconds.
 
 \subsection{Open-Loop Limits and Current Software Status}
 
@@ -414,6 +436,7 @@ A spill is placed by first selecting a map tile and then choosing a point inside
 \[
 x_s=c+u_s,\qquad y_s=r+v_s.
 \]
+Here $r$ and $c$ are the zero-based row and column of the tile, $u_s$ and $v_s$ are the spill's normalized local coordinates within that tile, and $x_s$ and $y_s$ are the resulting global map coordinates in feet.
 
 In the simulator, the robot stops and latches a leak event when its position comes within $3.5\,\mathrm{in}$ of an annotated point. The operator must acknowledge the stop before the simulated motion resumes. An acknowledged patch does not trigger the same stop again.
 
@@ -582,13 +605,13 @@ An early motor-power attempt used a rectangular 9 V battery with the H-bridge. I
 \[
 V_{\mathrm{terminal}}=V_{\mathrm{open\ circuit}}-I R_{\mathrm{internal}},
 \]
-where $I$ is the motor current and $R_{\mathrm{internal}}$ is the battery's internal resistance. If the voltage sags too far, the motor may buzz or stall instead of turning.
+Here $V_{\mathrm{open\ circuit}}$ is the battery's voltage measured with no load connected, $V_{\mathrm{terminal}}$ is the voltage at its terminals while the motor draws current, $I$ is that load current in amperes, and $R_{\mathrm{internal}}$ is the battery's effective internal resistance in ohms. The product $I R_{\mathrm{internal}}$ is the voltage lost inside the battery under load. If the terminal voltage sags too far, the motor may buzz or stall instead of turning.
 
 The H-bridge also loses some voltage internally. The motor therefore receives less than the battery's loaded terminal voltage. For a PWM duty ratio $q$, a rough average estimate is
 \[
 V_{\mathrm{motor,avg}}\approx q\left(V_{\mathrm{terminal}}-V_{\mathrm{bridge\ drop}}\right).
 \]
-This is only an approximation: startup current, battery sag, driver heating, motor load, and PWM switching affect the real waveform. A four-cell AA pack generally has lower internal resistance and can supply more motor current than a small rectangular 9 V battery, but its total voltage depends on cell chemistry and charge. Four alkaline cells are nominally about $6\,\mathrm{V}$; four nickel-metal-hydride cells are nominally about $4.8\,\mathrm{V}$. Check the motor and H-bridge ratings for the exact pack before use. A higher-current pack is not automatically safe if its voltage is too high.
+Here $V_{\mathrm{bridge\ drop}}$ is the voltage lost inside the H-bridge while it drives the motor. The duty ratio $q$ is the fraction of each PWM switching period that the output is on; $V_{\mathrm{motor,avg}}$ is an approximate average voltage across the motor. This is only an approximation: startup current, battery sag, driver heating, motor load, and PWM switching affect the real waveform. A four-cell AA pack generally has lower internal resistance and can supply more motor current than a small rectangular 9 V battery, but its total voltage depends on cell chemistry and charge. Four alkaline cells are nominally about $6\,\mathrm{V}$; four nickel-metal-hydride cells are nominally about $4.8\,\mathrm{V}$. Check the motor and H-bridge ratings for the exact pack before use. A higher-current pack is not automatically safe if its voltage is too high.
 
 The ESP32 GPIO pins provide direction and PWM logic to the H-bridge; they do not supply motor power. The motor battery connects to the H-bridge motor-supply input, and the ESP32 ground and driver ground need a common reference unless the exact driver provides galvanic isolation. Keep motor current out of the ESP32's 3.3 V rail. Begin with short, low-duty tests, raise the wheels off the surface, test one channel at a time, and keep a physical battery disconnect within reach. If the ESP32 resets when a motor starts, investigate supply sag, ground wiring, and motor noise before changing radio parsing code.
 
