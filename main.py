@@ -1582,6 +1582,10 @@ def open_hardware_setup():
         body, text="Check obstacle sensor",
         command=lambda: send_esp32_line("OBSTACLE_QUERY"),
     ).grid(row=4, column=1, sticky="w", padx=(8, 0), pady=(0, 8))
+    ttk.Button(
+        body, text="Set obstacle clear",
+        command=lambda: send_esp32_line("OBSTACLE_CLEAR"),
+    ).grid(row=4, column=2, sticky="w", padx=(8, 0), pady=(0, 8))
 
     calibration_frame = ttk.LabelFrame(
         body, text="Measure drive speed at the 75% PWM limit", padding=8)
@@ -2244,21 +2248,32 @@ def handle_robot_radio_event(line):
     robot_fields = fields[2].split("|")
     kind = robot_fields[0]
 
-    if kind in ("OBSTACLE_STATUS", "OBSTACLE_ERROR", "OBSTACLE_STOP", "OBSTACLE_RESUMED"):
+    if kind in ("OBSTACLE_STATUS", "OBSTACLE_ERROR", "OBSTACLE_STOP",
+                "OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK", "OBSTACLE_READING"):
         detail = "|".join(robot_fields[1:])
         append_serial_log("Robot obstacle safety: " + detail)
         if hardware_setup_status is not None:
-            if kind == "OBSTACLE_STATUS" and len(robot_fields) >= 4:
+            if kind == "OBSTACLE_READING" and len(robot_fields) >= 6:
+                hardware_setup_status.set(
+                    "Obstacle live: raw %s cm, mode %s, interpreted %s cm, %s, clear reads %s." % (
+                        robot_fields[1], robot_fields[2], robot_fields[3],
+                        robot_fields[4], robot_fields[5]))
+            elif kind == "OBSTACLE_STATUS" and len(robot_fields) >= 4:
                 assumption = robot_fields[6] if len(robot_fields) > 6 else "UNKNOWN"
                 hardware_setup_status.set(
                     "Obstacle sensor: mode %s, distance %s cm, clear samples %s (%s). "
-                    "Invalid echoes assume far unless a valid reading was under 20 cm." % (
+                    "Invalid echoes assume far unless a valid reading was under 10 cm." % (
                         robot_fields[2], robot_fields[3],
                         robot_fields[4] if len(robot_fields) > 4 else "?",
                         assumption))
                 if (robot_fields[2] == "CLEAR"
                         and hardware_setup_stage == "radio_error"
                         and hardware_setup_radio_token is None):
+                    request_hardware_setup_radio("safety_recheck")
+            elif kind == "OBSTACLE_CLEAR_ACK":
+                hardware_setup_status.set(
+                    "Obstacle state manually set to CLEAR. A valid reading below 10 cm will block motion again.")
+                if hardware_setup_stage == "radio_error" and hardware_setup_radio_token is None:
                     request_hardware_setup_radio("safety_recheck")
             elif kind == "OBSTACLE_ERROR" and len(robot_fields) >= 3:
                 hardware_setup_status.set(
@@ -2299,7 +2314,7 @@ def handle_robot_radio_event(line):
             elif path_status == "PATH_BLOCKED_OBSTACLE":
                 hardware_setup_stage = "radio_error"
                 hardware_setup_status.set(
-                    "Robot radio is connected, but obstacle safety is blocking motion. Clear the sensor view (at least 43 cm), then retry the radio check.")
+                    "Robot radio is connected, but obstacle safety is blocking motion. Clear the sensor view (10 cm or more) or use Set obstacle clear, then retry the radio check.")
             elif path_status == "PATH_BLOCKED_LEAK":
                 hardware_setup_stage = "radio_error"
                 hardware_setup_status.set(
