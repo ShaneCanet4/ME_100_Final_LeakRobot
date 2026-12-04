@@ -1578,6 +1578,10 @@ def open_hardware_setup():
     hardware_setup_radio_button = ttk.Button(
         body, text="Retry robot radio ping", command=request_hardware_setup_radio)
     hardware_setup_radio_button.grid(row=4, column=0, sticky="w", pady=(0, 8))
+    ttk.Button(
+        body, text="Check obstacle sensor",
+        command=lambda: send_esp32_line("OBSTACLE_QUERY"),
+    ).grid(row=4, column=1, sticky="w", padx=(8, 0), pady=(0, 8))
 
     calibration_frame = ttk.LabelFrame(
         body, text="Measure drive speed at the 75% PWM limit", padding=8)
@@ -2240,6 +2244,27 @@ def handle_robot_radio_event(line):
     robot_fields = fields[2].split("|")
     kind = robot_fields[0]
 
+    if kind in ("OBSTACLE_STATUS", "OBSTACLE_ERROR", "OBSTACLE_STOP", "OBSTACLE_RESUMED"):
+        detail = "|".join(robot_fields[1:])
+        append_serial_log("Robot obstacle safety: " + detail)
+        if hardware_setup_status is not None:
+            if kind == "OBSTACLE_STATUS" and len(robot_fields) >= 4:
+                assumption = robot_fields[6] if len(robot_fields) > 6 else "UNKNOWN"
+                hardware_setup_status.set(
+                    "Obstacle sensor: mode %s, distance %s cm, clear samples %s (%s). "
+                    "Invalid echoes assume far unless a valid reading was under 20 cm." % (
+                        robot_fields[2], robot_fields[3],
+                        robot_fields[4] if len(robot_fields) > 4 else "?",
+                        assumption))
+                if (robot_fields[2] == "CLEAR"
+                        and hardware_setup_stage == "radio_error"
+                        and hardware_setup_radio_token is None):
+                    request_hardware_setup_radio("safety_recheck")
+            elif kind == "OBSTACLE_ERROR" and len(robot_fields) >= 3:
+                hardware_setup_status.set(
+                    "Obstacle safety is blocking motion: " + detail.replace("|", ", "))
+        return
+
     if kind == "RADIO_PONG" and len(robot_fields) >= 2:
         token = robot_fields[1]
         if token == hardware_setup_radio_token:
@@ -2271,6 +2296,14 @@ def handle_robot_radio_event(line):
                 hardware_setup_status.set(
                     "USB and robot radio are verified. Boot defaults are %.3f mm/s drive, %.3f mm track, 75%% PWM, start pose (0.5, 0.5, 0 deg). Recalibrate if hardware or floor conditions change." % (
                         DEFAULT_DRIVE_SPEED_MM_S, DEFAULT_TRACK_WIDTH_MM))
+            elif path_status == "PATH_BLOCKED_OBSTACLE":
+                hardware_setup_stage = "radio_error"
+                hardware_setup_status.set(
+                    "Robot radio is connected, but obstacle safety is blocking motion. Clear the sensor view (at least 43 cm), then retry the radio check.")
+            elif path_status == "PATH_BLOCKED_LEAK":
+                hardware_setup_stage = "radio_error"
+                hardware_setup_status.set(
+                    "Robot radio is connected, but leak safety is blocking motion. Clear the leak state with the operator decision, then retry the radio check.")
             else:
                 hardware_setup_stage = "needs_calibration"
                 hardware_setup_status.set(

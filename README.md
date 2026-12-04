@@ -128,8 +128,9 @@ path** to send planner output.
 
 ### Robot receiver and path execution protocol
 
-Copy `esp32/esp32_robot_control.py`, `esp32/motor_driver.py`, and
-`esp32/motor_test_protocol.py` to the robot ESP32 root using Thonny. Save
+Copy `esp32/esp32_robot_control.py`, `esp32/motor_driver.py`,
+`esp32/motor_test_protocol.py`, `esp32/water_safety.py`, and
+`esp32/obstacle_safety.py` to the robot ESP32 root using Thonny. Save
 `esp32_robot_control.py` on that board as `/main.py` so the new
 `PATH_CONFIG` calibration command is available after reset. Set both ESP32s to
 the same `WIFI_CHANNEL`. The hard-coded peer addresses are robot
@@ -143,6 +144,24 @@ for radio pings but reports `MOTOR_TEST_PROTOCOL_IMPORT_ERROR`; motor jogs then
 return `MOTOR_TEST_PROTOCOL_MISSING`. Copy that module to the device root to
 restore jog commands. `robot_motion.py` is an offline geometry helper and is
 not required by this firmware.
+
+The robot receiver polls both safety sensors in its main loop. Connect the
+Adafruit #4965 water sensor signal to Feather A2/GPIO16, with sensor ground and
+power connected according to its board documentation. Its rising interrupt
+only sets a flag; the loop stops motion and sends leak alerts. A declined leak
+requires 1.5 seconds of continuously dry readings before the paused path can
+resume. Accepting a leak locks motion; after the sensor is dry for 1.5 seconds,
+send `LEAK_RESET|event_id` to unlock and recalibrate.
+
+Connect the RCWL-1601 ultrasonic sensor TRIG to GPIO17 and ECHO to GPIO18.
+It stops motion below 30 cm and resumes after three readings at or above
+43 cm. An invalid echo is treated as far unless the latest valid distance was
+below 20 cm; after that near reading, invalid echoes remain treated as too
+close until a valid measurement returns. This dropout policy can allow motion
+without a current valid range, so validate it on the hardware. Use appropriate level shifting on ECHO if
+the sensor outputs 5 V; ESP32 GPIOs are not 5 V tolerant. Obstacle events are
+reported as `OBSTACLE_STOP` and `OBSTACLE_RESUMED`. These safety inputs stop
+the robot but do not reroute it or provide localization.
 
 Robot hardware mode has a two-hop startup check. The desktop first identifies
 the main-control board over USB with matching `PING|token` / `PONG|token`. It

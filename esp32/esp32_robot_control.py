@@ -1,7 +1,8 @@
 """Robot-side ESP-NOW receiver for motor jogs and scheduled tile paths.
 
-Copy this file, motor_driver.py, and motor_test_protocol.py to the robot ESP32
-root (the host-side source for each is in this esp32 folder). This firmware
+Copy this file, motor_driver.py, motor_test_protocol.py, water_safety.py, and
+obstacle_safety.py to the robot ESP32 root (the host-side source for each is in
+this esp32 folder). This firmware
 starts with the last measured calibration defaults in motor_test_protocol.py;
 the desktop can replace them at run time through its setup popup.
 The MOTOR_TEST path is a short manual jog. Planner paths use a declared tile
@@ -77,6 +78,19 @@ def show_status(*lines):
             sys.stdout.write("DISPLAY_ERROR|%s\n" % str(error).replace("|", "/"))
 
 
+# Load safety modules only after display and NeoPixel initialization so a
+# missing upload reports its cause on both the serial console and TFT.
+try:
+    from water_safety import WaterSafety
+    from obstacle_safety import ObstacleController
+except Exception as error:
+    reason = str(error).replace("|", "/")
+    sys.stdout.write("SAFETY_MODULE_IMPORT_ERROR|%s\n" % reason)
+    show_status("SAFETY MODULE ERROR", reason[:26])
+    while True:
+        sleep_ms(1000)
+
+
 # Motor-jog parsing is optional for radio ping/reply. Load it after status
 # hardware so a missing helper cannot prevent the robot receiver from starting.
 parse_motor_stop_message = None
@@ -140,6 +154,9 @@ active_tile_mission = None
 active_path_job = None
 last_completed_tile = None
 robot_pose_valid = True
+water_peer = None
+water_cleared_pending = None
+water_cleared_last_tx = None
 
 
 def send_reply(radio, peer_mac, message):
@@ -159,6 +176,116 @@ def send_reply(radio, peer_mac, message):
 def stop_motors():
     if motor_driver is not None and hasattr(motor_driver, "stop"):
         motor_driver.stop()
+
+
+try:
+    water = WaterSafety(gpio=16)
+    obstacle = ObstacleController(globals())
+except Exception as error:
+    reason = str(error).replace("|", "/")
+    sys.stdout.write("SAFETY_SENSOR_INIT_ERROR|%s\n" % reason)
+    show_status("SAFETY SENSOR ERROR", reason[:26])
+    if motor_driver is not None and hasattr(motor_driver, "stop"):
+        motor_driver.stop()
+    while True:
+        sleep_ms(1000)
+
+
+def pause_for_leak():
+    global active_motor_test, robot_pose_valid
+    stop_motors()
+    if active_motor_test is not None:
+        active_motor_test = None
+        robot_pose_valid = False
+    job = active_path_job
+    if job is not None and not job.get("paused"):
+        if "step_started_ms" in job:
+            elapsed = max(0, ticks_diff(ticks_ms(), job["step_started_ms"]))
+            job["remaining_ms"] = max(0, job["step_duration_ms"] - elapsed)
+        else:
+            job["remaining_ms"] = job["steps"][job["step_index"]][0]
+        job["paused"] = True
+
+
+def abort_for_leak():
+    global active_path_job, active_tile_mission, active_motor_test, robot_pose_valid
+    stop_motors()
+    if active_path_job is not None or active_motor_test is not None:
+        robot_pose_valid = False
+    active_path_job = None
+    active_tile_mission = None
+    active_motor_test = None
+
+
+def service_water(radio):
+    global water_cleared_pending, water_cleared_last_tx
+    change = water.service()
+    if change == "TRIGGER":
+        water_cleared_pending = None
+        pause_for_leak()
+        sys.stdout.write("WATER_INTERRUPT|%s\n" % water.event_id)
+        show_status("LEAK DETECTED", "Motors stopped", water.event_id)
+    elif change == "RESUME":
+        job = active_path_job
+        if job is not None and job.get("paused") and not obstacle.blocked():
+            if job.get("remaining_ms", 0) > 0:
+                job["paused"] = False
+                start_path_step(job)
+            else:
+                job["paused"] = False
+                job["step_started_ms"] = ticks_ms()
+                job["step_duration_ms"] = 0
+        water_cleared_pending = water.event_id
+        water_cleared_last_tx = None
+        show_status("LEAK CLEARED", "Path resumed")
+    if water_peer is not None and water_cleared_pending is not None and (
+            water_cleared_last_tx is None or
+            ticks_diff(ticks_ms(), water_cleared_last_tx) >= 1500):
+        water_cleared_last_tx = ticks_ms()
+        try:
+            send_reply(radio, water_peer,
+                       "LEAK_CLEARED|%s|RESUMED" % water_cleared_pending)
+        except Exception as error:
+            sys.stdout.write("LEAK_TX_FAIL|%s\n" % error)
+    if water_peer is not None and water.alert_due():
+        water.alert_attempted()
+        mission = active_tile_mission["mission_id"] if active_tile_mission else "NONE"
+        sequence = active_path_job["segment"]["sequence"] if active_path_job else -1
+        try:
+            send_reply(radio, water_peer, "LEAK_ALERT|%s|%s|%d|WET" % (
+                water.event_id, mission, sequence))
+        except Exception as error:
+            sys.stdout.write("LEAK_TX_FAIL|%s\n" % error)
+
+
+def handle_water_command(radio, peer_mac, text):
+    global water_cleared_pending
+    fields = text.split("|")
+    if fields[0] == "LEAK_CLEARED_ACK":
+        if len(fields) == 2 and fields[1] == water_cleared_pending:
+            water_cleared_pending = None
+        return True
+    if fields[0] == "LEAK_QUERY":
+        send_reply(radio, peer_mac, "LEAK_STATUS|%s|%s|%d" % (
+            water.event_id or "NONE", water.state, int(water.wet())))
+        return True
+    if fields[0] not in ("LEAK_ACCEPT", "LEAK_DECLINE", "LEAK_RESET"):
+        return False
+    if len(fields) != 2 or not fields[1]:
+        send_reply(radio, peer_mac, "LEAK_ERROR|NONE|BAD_FORMAT")
+        return True
+    status, action = water.decision(fields[0], fields[1])
+    if action == "ACCEPT":
+        abort_for_leak()
+    elif action == "RESET":
+        stop_motors()
+    if status in ("DECLINED_WAIT_DRY", "ACCEPTED_LOCKED"):
+        send_reply(radio, peer_mac, "LEAK_DECISION_ACK|%s|%s" % (fields[1], status))
+    elif status == "READY_RECALIBRATE":
+        send_reply(radio, peer_mac, "LEAK_RESET_ACK|%s|READY_RECALIBRATE" % fields[1])
+    else:
+        send_reply(radio, peer_mac, "LEAK_ERROR|%s|%s" % (fields[1], status))
+    return True
 
 
 def handle_motor_test_message(radio, peer_mac, text):
@@ -316,6 +443,11 @@ def schedule_segment(segment):
 
 def start_path_step(job):
     duration_ms, left_direction, right_direction = job["steps"][job["step_index"]]
+    duration_ms = job.pop("remaining_ms", duration_ms)
+    if water.blocked() or obstacle.blocked():
+        job["remaining_ms"] = duration_ms
+        job["paused"] = True
+        return
     motor_driver.set_motors(
         PATH_DUTY_U16, left_direction, PATH_DUTY_U16, right_direction
     )
@@ -325,9 +457,9 @@ def start_path_step(job):
 
 def service_path_execution(radio):
     """Advance the non-blocking timed path and emit segment/tile receipts."""
-    global active_path_job, active_tile_mission, last_completed_tile, robot_pose
+    global active_path_job, active_tile_mission, last_completed_tile, robot_pose, robot_pose_valid
     job = active_path_job
-    if job is None:
+    if job is None or water.blocked() or obstacle.blocked() or job.get("paused"):
         return
     if ticks_diff(ticks_ms(), job["step_started_ms"]) < job["step_duration_ms"]:
         return
@@ -469,6 +601,7 @@ def parse_path_config(text):
 def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
     global robot_pose, robot_pose_valid, active_tile_mission, active_path_job
     global DRIVE_SPEED_MM_S, TURN_RATE_DEG_S, PATH_DUTY_U16, PATH_TRACK_WIDTH_MM
+    global water_peer
     try:
         text = raw_payload.decode().strip()
     except Exception:
@@ -476,9 +609,35 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
         return last_done
 
     try:
+        if obstacle.handle_command(radio, sender_mac, text):
+            return last_done
+        if obstacle.blocked() and not (text.startswith(("MISSION_STOP|", "RADIO_PING|",
+                "LEAK_", "PATH_CONFIG|", "MOTOR_STOP|"))):
+            distance = ("INVALID" if obstacle.distance_cm is None
+                        else "%.1f" % obstacle.distance_cm)
+            send_reply(radio, sender_mac,
+                       "OBSTACLE_ERROR|%s|MOTION_BLOCKED|%s|%s|%d|%s" % (
+                           obstacle.event_id or "NONE", obstacle.mode,
+                           distance, obstacle.clear_reads, obstacle.reason))
+            return last_done
+        if handle_water_command(radio, sender_mac, text):
+            return last_done
+        if water.blocked() and not text.startswith(("MISSION_STOP|", "RADIO_PING|",
+                "PATH_CONFIG|", "MOTOR_STOP|")):
+            send_reply(radio, sender_mac, "LEAK_ERROR|%s|MOTION_BLOCKED" %
+                       (water.event_id or "NONE"))
+            return last_done
         if text.startswith("RADIO_PING|"):
             token = text.split("|", 1)[1]
-            path_status = "PATH_READY" if path_calibration_error() is None else "PATH_NOT_CONFIGURED"
+            issue = path_calibration_error()
+            if issue is not None:
+                path_status = "PATH_NOT_CONFIGURED"
+            elif water.blocked():
+                path_status = "PATH_BLOCKED_LEAK"
+            elif obstacle.blocked():
+                path_status = "PATH_BLOCKED_OBSTACLE"
+            else:
+                path_status = "PATH_READY"
             pose_status = "POSE_VALID" if robot_pose_valid else "POSE_UNKNOWN"
             send_reply(radio, sender_mac, "RADIO_PONG|%s|%s|%s|%.4f|%.4f|%.2f" % (
                 token, path_status, pose_status, robot_pose[0], robot_pose[1], robot_pose[2]
@@ -723,6 +882,9 @@ while True:
                 show_status("RX REJECTED", "Got " + format_mac(sender_mac),
                             "Need B8:F8:62:D7:84:CC")
             else:
+                obstacle.set_peer(sender_mac)
+                if water_peer is None:
+                    water_peer = sender_mac
                 # MicroPython's bytes.decode() does not consistently support
                 # CPython's ``errors=`` keyword. Keep this compatible with the
                 # decode() call used by the command parser below.
@@ -737,8 +899,11 @@ while True:
                 )
 
         try:
+            service_water(radio)
+            obstacle.service(radio)
             loop_phase = "motor-service"
-            service_motor_test(radio)
+            if not water.blocked() and not obstacle.blocked():
+                service_motor_test(radio)
             service_path_execution(radio)
         except Exception as error:
             if active_path_job is not None:
