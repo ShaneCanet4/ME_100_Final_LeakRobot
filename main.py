@@ -2258,6 +2258,10 @@ def handle_robot_radio_event(line):
                     "Obstacle live: raw %s cm, mode %s, interpreted %s cm, %s, clear reads %s." % (
                         robot_fields[1], robot_fields[2], robot_fields[3],
                         robot_fields[4], robot_fields[5]))
+                if (robot_fields[2] == "CLEAR"
+                        and hardware_setup_stage == "radio_error"
+                        and hardware_setup_radio_token is None):
+                    request_hardware_setup_radio("safety_recheck")
             elif kind == "OBSTACLE_STATUS" and len(robot_fields) >= 4:
                 assumption = robot_fields[6] if len(robot_fields) > 6 else "UNKNOWN"
                 hardware_setup_status.set(
@@ -2325,7 +2329,7 @@ def handle_robot_radio_event(line):
                 "Robot radio is verified (%s, %s), but motion is not ready. Check the robot firmware defaults or recalibrate, then confirm its start pose." % (
                         path_status, pose_status))
             update_hardware_setup_controls()
-            append_serial_log("Robot setup radio check passed: %s, %s" % (path_status, pose_status))
+            append_serial_log("Robot radio replied: %s, %s" % (path_status, pose_status))
             return
         if token in pending_robot_ping_tokens:
             pending_robot_ping_tokens.discard(token)
