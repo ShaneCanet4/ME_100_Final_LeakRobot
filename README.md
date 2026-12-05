@@ -290,6 +290,29 @@ only confirms the timer ended. A stalled or disconnected motor can still
 produce `MOTOR_TEST_DONE`; measure visible movement independently. Recalibrate
 under the same supply, floor, and robot load intended for operation.
 
+### PID experiment using the LSM6DSO IMU
+
+The `pid-exp` branch documents an exploratory IMU feedback design; it does not
+yet add PID control to the firmware. The planner's `SEG` packet already gives
+the robot a target distance and pivot/heading. The proposed controller would
+use gyro feedback to correct relative yaw and accelerometer data to explore
+short-segment distance feedback, with the existing measured speed retained as
+a feed-forward estimate. A short, physically checked forward pulse and a
+known-direction turn are needed to map the mounted IMU axes and signs to robot
+forward and positive rotation.
+
+The distance estimate from double-integrated acceleration will drift, so this
+experiment cannot yet promise accurate distance or eliminate route-level
+position error. IMU feedback is expected to help first with relative turning
+and heading. Wheel encoders or another position reference may still be needed
+for dependable distance control. Until the hardware setup and controlled
+tests are complete, the current timed controller remains the operating
+baseline; PID output must remain separately gated and subordinate to water and
+obstacle stops. The detailed design and validation plan are in
+[`docs/system_design.tex`](docs/system_design.tex). This is AI-led design
+exploration based on engineering-student direction and ideas, not a validated
+PID implementation.
+
 ### Robot ESP32 radio and motor jog test
 
 Open **Robot control / communication test** after connecting to the main-control
