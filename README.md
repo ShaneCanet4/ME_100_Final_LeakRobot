@@ -260,9 +260,16 @@ The pulses can run up to 3000 ms; keep a clear area and motor-power disconnect
 within reach. The calibration panel targets 1 ft and 90 degrees at 75% duty.
 
 The **Use IMU PID** setting selects gyro-X turn/heading feedback; turning it
-off selects manual timed pivots and heading. Apply timing settings after
-adjusting either runtime. The app converts the 1-ft runtime to average speed
-and the 90-degree runtime to an equivalent wheel track for the existing
+off selects manual timed pivots and heading. In the same calibration panel, set
+**Motor A forward PWM** and **Motor B forward PWM** independently (1--75%).
+The robot uses these duties during the one-foot calibration pulse and straight
+path segments; PID adds heading corrections around the two separate base
+duties. Turn PID off while balancing the motors. Start with equal duties, adjust one
+motor in small increments until the one-foot run tracks straight, then adjust
+the forward runtime until it travels one foot. These are open-loop trims, not wheel-speed measurements.
+Apply timing settings after changing a duty or runtime. The app converts the
+1-ft runtime to average speed and the 90-degree runtime to an equivalent wheel
+track for the existing
 `PATH_CONFIG` packet:
 
 ```text
@@ -337,6 +344,7 @@ The motor jog controls send bounded packets in this format:
 RADIO_PING|token
 MOTOR_TEST|test_id|direction_a|direction_b|duty_u16|duration_ms
 MOTOR_STOP|test_id
+DRIVE_PWM_CONFIG|token|motor_a_percent|motor_b_percent
 ```
 
 The robot answers `RADIO_PING` with `RADIO_PONG|token|path_status|pose_status|x|y|heading`. `path_status` is `PATH_READY` or `PATH_NOT_CONFIGURED`; `pose_status` is `POSE_VALID` or `POSE_UNKNOWN`. A matching PONG verifies radio communication even when calibration is not configured.

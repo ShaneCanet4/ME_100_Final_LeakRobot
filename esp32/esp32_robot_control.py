@@ -158,6 +158,8 @@ TURN_RATE_DEG_S = (
     (2.0 * DRIVE_SPEED_MM_S / PATH_TRACK_WIDTH_MM) * (180.0 / math.pi)
 )
 PATH_DUTY_U16 = DEFAULT_PATH_DUTY_U16
+DRIVE_MOTOR_A_DUTY_U16 = DEFAULT_PATH_DUTY_U16
+DRIVE_MOTOR_B_DUTY_U16 = DEFAULT_PATH_DUTY_U16
 MAX_PATH_STEP_MS = 8000
 MAX_SEGMENT_DISTANCE_FT = 2.5
 MAX_TILE_SEGMENTS = 300
@@ -285,10 +287,14 @@ def update_heading_pid(state, base_duty, left_direction, right_direction):
                               base_duty * abs(correction))))
         motor_driver.set_motors(duty, turn_direction, duty, -turn_direction)
     else:
+        if isinstance(base_duty, tuple):
+            left_base, right_base = base_duty
+        else:
+            left_base = right_base = base_duty
         left_duty = int(max(0, min(motor_driver.MAX_DUTY_U16,
-                                   base_duty * (1.0 - correction))))
+                                   left_base * (1.0 - correction))))
         right_duty = int(max(0, min(motor_driver.MAX_DUTY_U16,
-                                    base_duty * (1.0 + correction))))
+                                    right_base * (1.0 + correction))))
         motor_driver.set_motors(left_duty, left_direction, right_duty, right_direction)
     return False
 
@@ -449,6 +455,31 @@ def handle_pid_config(radio, peer_mac, text):
         send_reply(radio, peer_mac, "PID_CONFIG_ERR|%s" % reason)
 
 
+def handle_drive_pwm_config(radio, peer_mac, text):
+    """Set independent forward PWM duties for motor channels A and B."""
+    global DRIVE_MOTOR_A_DUTY_U16, DRIVE_MOTOR_B_DUTY_U16
+    fields = text.split("|")
+    token = fields[1] if len(fields) > 1 else "?"
+    try:
+        if len(fields) != 4 or fields[0] != "DRIVE_PWM_CONFIG":
+            raise ValueError("BAD_FORMAT")
+        if not token or len(token) > 20 or any(char in token for char in "|\r\n"):
+            raise ValueError("BAD_TOKEN")
+        left_percent, right_percent = int(fields[2]), int(fields[3])
+        if not 1 <= left_percent <= 75 or not 1 <= right_percent <= 75:
+            raise ValueError("DUTY_OUT_OF_RANGE")
+        if (active_motor_test is not None or active_path_job is not None or
+                active_tile_mission is not None):
+            raise ValueError("MOTION_BUSY")
+        DRIVE_MOTOR_A_DUTY_U16 = int(round(left_percent * 65535 / 100.0))
+        DRIVE_MOTOR_B_DUTY_U16 = int(round(right_percent * 65535 / 100.0))
+        send_reply(radio, peer_mac, "DRIVE_PWM_CONFIGURED|%s|%d|%d" % (
+            token, left_percent, right_percent))
+    except Exception as error:
+        reason = str(error).replace("|", "/").replace(" ", "_")
+        send_reply(radio, peer_mac, "DRIVE_PWM_CONFIG_ERR|%s|%s" % (token, reason))
+
+
 def pause_for_leak():
     global active_motor_test, robot_pose_valid
     stop_motors()
@@ -552,6 +583,7 @@ def handle_water_command(radio, peer_mac, text):
 def handle_motor_test_message(radio, peer_mac, text):
     """Start or stop one short, acknowledged open-loop motor jog."""
     global active_motor_test
+    global DRIVE_MOTOR_A_DUTY_U16, DRIVE_MOTOR_B_DUTY_U16
     if parse_motor_stop_message is None or parse_motor_test_message is None:
         stop_motors()
         fields = text.split("|")
@@ -611,6 +643,9 @@ def handle_motor_test_message(radio, peer_mac, text):
             "direction_b": command["direction_b"],
             "pid_state": None,
         }
+        if token.startswith("CALD"):
+            active_motor_test["drive_duties"] = (
+                DRIVE_MOTOR_A_DUTY_U16, DRIVE_MOTOR_B_DUTY_U16)
         # Acknowledge before motor power is applied so the immediate radio
         # reply is not exposed to the motor-start electrical transient.
         if not send_reply(
@@ -625,11 +660,14 @@ def handle_motor_test_message(radio, peer_mac, text):
                 and imu_sensor is not None):
             active_motor_test["pid_state"] = new_heading_pid()
             if active_motor_test["pid_state"] is not None:
-                active_motor_test["pid_base_duty"] = command["duty_u16"]
+                active_motor_test["pid_base_duty"] = active_motor_test.get(
+                    "drive_duties", command["duty_u16"])
         if active_motor_test["pid_state"] is None:
+            duties = active_motor_test.get(
+                "drive_duties", (command["duty_u16"], command["duty_u16"]))
             motor_driver.set_motors(
-                command["duty_u16"], command["direction_a"],
-                command["duty_u16"], command["direction_b"],
+                duties[0], command["direction_a"],
+                duties[1], command["direction_b"],
             )
         show_status("MOTOR JOG", "Duty %d%%" % int(command["duty_u16"] * 100 / 65535),
                     "%d ms" % command["duration_ms"])
@@ -750,9 +788,11 @@ def start_path_step(job):
     else:
         job["pid_state"] = None
     if job["pid_state"] is None:
-        motor_driver.set_motors(
-            PATH_DUTY_U16, left_direction, PATH_DUTY_U16, right_direction
-        )
+        if turn_target is None:
+            left_duty, right_duty = DRIVE_MOTOR_A_DUTY_U16, DRIVE_MOTOR_B_DUTY_U16
+        else:
+            left_duty = right_duty = PATH_DUTY_U16
+        motor_driver.set_motors(left_duty, left_direction, right_duty, right_direction)
     job["step_started_ms"] = ticks_ms()
     job["step_duration_ms"] = duration_ms
     job["step_timeout_ms"] = (max(nominal_duration_ms * 2,
@@ -772,7 +812,9 @@ def service_path_execution(radio):
     turn_target = step[3]
     pid_state = job.get("pid_state")
     if pid_state is not None:
-        settled = update_heading_pid(pid_state, PATH_DUTY_U16, step[1], step[2])
+        base_duty = (PATH_DUTY_U16 if turn_target is not None else
+                     (DRIVE_MOTOR_A_DUTY_U16, DRIVE_MOTOR_B_DUTY_U16))
+        settled = update_heading_pid(pid_state, base_duty, step[1], step[2])
         if settled == "ERROR":
             mission_id, sequence = job["key"]
             stop_motors()
@@ -949,6 +991,9 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
             return last_done
         if text.startswith("PID_CONFIG|"):
             handle_pid_config(radio, sender_mac, text)
+            return last_done
+        if text.startswith("DRIVE_PWM_CONFIG|"):
+            handle_drive_pwm_config(radio, sender_mac, text)
             return last_done
         if text == "IMU_STREAM|ON":
             if imu_sensor is None:

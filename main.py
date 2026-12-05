@@ -265,6 +265,8 @@ hardware_pid_settings = {
 manual_timing_settings = {
     "drive_ms": DEFAULT_ONE_FOOT_DRIVE_MS,
     "pivot_ms": DEFAULT_NINETY_DEG_PIVOT_MS,
+    "left_pwm": 75,
+    "right_pwm": 75,
 }
 hardware_setup_radio_button = None
 hardware_setup_pulse_button = None
@@ -273,6 +275,8 @@ hardware_setup_apply_button = None
 hardware_setup_start_button = None
 hardware_setup_drive_ms_var = None
 hardware_setup_pivot_ms_var = None
+hardware_setup_left_pwm_var = None
+hardware_setup_right_pwm_var = None
 hardware_setup_stage = "closed"
 hardware_setup_radio_verified = False
 hardware_setup_radio_token = None
@@ -1579,6 +1583,7 @@ def open_hardware_setup():
     global hardware_setup_pivot_button
     global hardware_setup_apply_button, hardware_setup_start_button
     global hardware_setup_drive_ms_var, hardware_setup_pivot_ms_var
+    global hardware_setup_left_pwm_var, hardware_setup_right_pwm_var
     global hardware_setup_stage
     if hardware_mission_id is not None:
         serial_status_text.set("Wait for the current robot path to finish or stop before opening setup.")
@@ -1712,8 +1717,11 @@ def open_hardware_setup():
         calibration_frame,
         text=("Adjust the forward runtime until the same front point travels 1 ft. "
               "Adjust pivot runtime until the robot turns 90 degrees. Each test "
-              "uses 75% PWM; these measured times configure manual mode and are "
-              "also the timed distance fallback when PID is selected."),
+              "uses the per-motor duties below (up to 75%). Tune Motor A/B so "
+              "turn PID off while balancing the motors. Start equal, adjust one "
+              "duty until the run tracks straight, then tune runtime for distance. "
+              "These times configure manual mode and are also the timed distance "
+              "fallback when PID is selected."),
         wraplength=560,
     ).grid(row=0, column=0, columnspan=5, sticky="w")
     hardware_setup_pulse_button = ttk.Button(
@@ -1738,11 +1746,23 @@ def open_hardware_setup():
         row=2, column=3, padx=(6, 0), sticky="w")
     hardware_setup_drive_ms_var.trace_add("write", on_manual_timing_edited)
     hardware_setup_pivot_ms_var.trace_add("write", on_manual_timing_edited)
+    ttk.Label(calibration_frame, text="Motor A forward PWM (%):").grid(
+        row=3, column=0, sticky="w")
+    hardware_setup_left_pwm_var = tk.StringVar(value=str(manual_timing_settings["left_pwm"]))
+    ttk.Entry(calibration_frame, textvariable=hardware_setup_left_pwm_var, width=10).grid(
+        row=3, column=1, padx=(6, 18), sticky="w")
+    ttk.Label(calibration_frame, text="Motor B forward PWM (%):").grid(
+        row=3, column=2, sticky="w")
+    hardware_setup_right_pwm_var = tk.StringVar(value=str(manual_timing_settings["right_pwm"]))
+    ttk.Entry(calibration_frame, textvariable=hardware_setup_right_pwm_var, width=10).grid(
+        row=3, column=3, padx=(6, 0), sticky="w")
+    hardware_setup_left_pwm_var.trace_add("write", on_manual_timing_edited)
+    hardware_setup_right_pwm_var.trace_add("write", on_manual_timing_edited)
     hardware_setup_apply_button = ttk.Button(
         calibration_frame, text="Apply 1-ft / 90Â° timing settings",
         command=apply_drive_calibration,
     )
-    hardware_setup_apply_button.grid(row=3, column=0, columnspan=5, sticky="w", pady=(8, 0))
+    hardware_setup_apply_button.grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
     hardware_calibration_frame.grid(
         row=11, column=0, columnspan=4, sticky="ew", pady=4)
     hardware_calibration_frame.grid_remove()
@@ -1837,6 +1857,35 @@ def apply_hardware_pid_settings():
     else:
         hardware_pid_status.set("Could not send PID settings.")
         return False
+
+
+def apply_drive_pwm_settings():
+    """Send separate forward duties for Motor A and Motor B to the robot."""
+    global next_calibration_id
+    if not usb_link_ready or not hardware_setup_radio_verified:
+        hardware_setup_status.set("Verify USB and robot radio before applying motor duties.")
+        return False
+    try:
+        left_percent = int(hardware_setup_left_pwm_var.get())
+        right_percent = int(hardware_setup_right_pwm_var.get())
+        if not 1 <= left_percent <= 75 or not 1 <= right_percent <= 75:
+            raise ValueError("Each motor duty must be from 1% through 75%.")
+    except (TypeError, ValueError) as error:
+        hardware_setup_status.set("Motor-duty setting error: %s" % error)
+        return False
+    token = "DUTY%04d" % next_calibration_id
+    next_calibration_id += 1
+    command = "DRIVE_PWM_CONFIG|%s|%d|%d" % (
+        token, left_percent, right_percent)
+    if not send_esp32_line(command):
+        hardware_setup_status.set("Could not send independent motor duties.")
+        return False
+    manual_timing_settings["left_pwm"] = left_percent
+    manual_timing_settings["right_pwm"] = right_percent
+    hardware_setup_status.set(
+        "Applying Motor A %d%% and Motor B %d%% forward duty..." %
+        (left_percent, right_percent))
+    return True
 
 
 def close_hardware_setup():
@@ -1980,6 +2029,8 @@ def run_timing_calibration(kind):
         return
     if kind == "drive" and not apply_hardware_pid_settings():
         return
+    if kind == "drive" and not apply_drive_pwm_settings():
+        return
     token = "%s%04d" % (token_prefix, next_calibration_id)
     next_calibration_id += 1
     try:
@@ -2054,6 +2105,8 @@ def apply_drive_calibration():
             parent=hardware_setup_window):
         return
     if not apply_hardware_pid_settings():
+        return
+    if not apply_drive_pwm_settings():
         return
     manual_timing_settings["drive_ms"] = drive_ms
     manual_timing_settings["pivot_ms"] = pivot_ms
@@ -2710,6 +2763,22 @@ def handle_robot_radio_event(line):
             hardware_pid_status.set("Robot rejected PID settings: " +
                                     "|".join(robot_fields[1:]))
         append_serial_log("Robot PID configuration error: " + "|".join(robot_fields[1:]))
+        return
+
+    if kind == "DRIVE_PWM_CONFIGURED" and len(robot_fields) >= 4:
+        manual_timing_settings["left_pwm"] = int(robot_fields[2])
+        manual_timing_settings["right_pwm"] = int(robot_fields[3])
+        if hardware_setup_status is not None:
+            hardware_setup_status.set(
+                "Robot drive duties set: Motor A %s%%, Motor B %s%%." %
+                (robot_fields[2], robot_fields[3]))
+        append_serial_log("Robot accepted independent forward motor duties")
+        return
+    if kind == "DRIVE_PWM_CONFIG_ERR":
+        reason = "|".join(robot_fields[1:])
+        if hardware_setup_status is not None:
+            hardware_setup_status.set("Robot rejected motor duties: " + reason)
+        append_serial_log("Robot motor-duty configuration error: " + reason)
         return
 
     if kind == "IMU_ERROR":
