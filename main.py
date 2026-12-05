@@ -1689,7 +1689,7 @@ def open_hardware_setup():
                command=apply_hardware_pid_settings).grid(
                    row=3, column=0, columnspan=3, sticky="w", pady=(6, 2))
     hardware_pid_status = tk.StringVar(
-        value=("Axes: +X down/yaw, +Y right, -Z forward. Starting TT-motor gains "
+        value=("Axes: +X down/yaw, -Y right, -Z forward. Starting TT-motor gains "
                "are estimates; verify gyro sign and tune on a secured, clear path."))
     ttk.Label(pid_frame, textvariable=hardware_pid_status, wraplength=540,
               justify="left").grid(row=4, column=0, columnspan=8, sticky="w")
