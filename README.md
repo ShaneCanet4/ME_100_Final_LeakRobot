@@ -302,8 +302,8 @@ sample without adding it to the activity log or updating the control-board TFT.
 The planner's `SEG` packet gives the robot a target distance and pivot/heading.
 The implemented PID uses gyro feedback for relative yaw and heading, while
 calibrated speed remains the straight-distance feed-forward. The configured
-mounting is +X down, +Y right, and +Z forward, making gyro X the yaw-rate signal
-and accelerometer Z the forward-acceleration signal. Verify gyro sign with a
+mounting is +X down, +Y right, and -Z forward, making gyro X the yaw-rate signal
+and negative accelerometer Z the forward-acceleration signal. Verify gyro sign with a
 known-direction turn; the setup window lets you choose +1 or -1. On the Adafruit
 ESP32-S3 TFT Feather, the firmware enables the shared STEMMA QT/TFT I2C power on
 GPIO21 and uses SCL GPIO41 and SDA GPIO42. It scans both common LSM6DSO addresses,

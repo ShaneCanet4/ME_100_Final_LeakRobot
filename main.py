@@ -1655,7 +1655,7 @@ def open_hardware_setup():
         command=toggle_imu_stream)
     hardware_imu_stream_button.grid(row=7, column=0, sticky="w", pady=(4, 0))
     hardware_imu_sensor_status = tk.StringVar(
-        value="LSM6DSO: stream off. +Z is mounted toward vehicle front; verify signs.")
+        value="LSM6DSO: stream off. -Z is vehicle-forward; verify gyro-X sign.")
     ttk.Label(body, textvariable=hardware_imu_sensor_status, wraplength=560,
               justify="left").grid(row=8, column=0, columnspan=4, sticky="w")
 
@@ -1689,7 +1689,7 @@ def open_hardware_setup():
                command=apply_hardware_pid_settings).grid(
                    row=3, column=0, columnspan=3, sticky="w", pady=(6, 2))
     hardware_pid_status = tk.StringVar(
-        value=("Axes: +X down/yaw, +Y right, +Z forward. Starting TT-motor gains "
+        value=("Axes: +X down/yaw, +Y right, -Z forward. Starting TT-motor gains "
                "are estimates; verify gyro sign and tune on a secured, clear path."))
     ttk.Label(pid_frame, textvariable=hardware_pid_status, wraplength=540,
               justify="left").grid(row=4, column=0, columnspan=8, sticky="w")
@@ -2603,7 +2603,7 @@ def handle_robot_radio_event(line):
 
     if kind == "IMU_STATUS" and len(robot_fields) >= 9:
         message = (
-            "LSM6DSO 0x%s | accel g X=%s Y=%s Z=%s | gyro deg/s X=%s Y=%s Z=%s | +Z faces vehicle front." % (
+            "LSM6DSO 0x%s | accel g X=%s Y=%s Z=%s | gyro deg/s X=%s Y=%s Z=%s | -Z faces vehicle front." % (
                 robot_fields[2], robot_fields[3], robot_fields[4],
                 robot_fields[5], robot_fields[6], robot_fields[7],
                 robot_fields[8]))
