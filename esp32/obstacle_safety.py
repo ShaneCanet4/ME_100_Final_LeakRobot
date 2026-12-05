@@ -12,13 +12,13 @@ NEAR_CONFIRM_SAMPLES = 3
 SAMPLE_MS = 65
 ECHO_TIMEOUT_US = 25000
 ALERT_REPEAT_MS = 1200
-TELEMETRY_MS = 500
 
 
 class RCWL1601:
     def __init__(self):
         self.trig = Pin(TRIG_GPIO, Pin.OUT, value=0)
         self.echo = Pin(ECHO_GPIO, Pin.IN)
+        self.last_duration_us = None
 
     def read_cm(self):
         self.trig.off()
@@ -29,7 +29,9 @@ class RCWL1601:
         try:
             duration = time_pulse_us(self.echo, 1, ECHO_TIMEOUT_US)
         except OSError:
+            self.last_duration_us = None
             return None
+        self.last_duration_us = duration
         cm = duration * 0.01715
         return cm if duration > 0 and 2 <= cm <= 435 else None
 
@@ -55,7 +57,6 @@ class ObstacleController:
         self.event_id = None
         self.sequence = 0
         self.last_tx_ms = None
-        self.last_telemetry_ms = None
         self.peer = None
 
     def set_peer(self, peer):
@@ -136,11 +137,21 @@ class ObstacleController:
                 self._send(radio, "OBSTACLE_CLEAR_ACK|%s|CLEAR" % cleared_event)
             return True
         if text == "OBSTACLE_QUERY":
-            cm = "INVALID" if self.distance_cm is None else "%.1f" % self.distance_cm
-            self._send(radio, "OBSTACLE_STATUS|%s|%s|%s|%d|%s|%s|%d" % (
-                self.event_id or "NONE", self.mode, cm,
-                self.clear_reads, self.reason, self.reading_assumption,
-                self.near_reads))
+            duration_us = getattr(self.sonar, "last_duration_us", None)
+            if duration_us is None:
+                echo_us = "INVALID"
+            elif duration_us <= 0:
+                echo_us = "TIMEOUT(%d)" % duration_us
+            else:
+                echo_us = str(duration_us)
+            measured = ("INVALID" if self.measured_cm is None
+                        else "%.1f" % self.measured_cm)
+            interpreted = ("INVALID" if self.distance_cm is None
+                           else "%.1f" % self.distance_cm)
+            self._send(radio, "OBSTACLE_STATUS|%s|%s|%s|%s|%s|%d|%s|%s|%d" % (
+                self.event_id or "NONE", self.mode, echo_us, measured,
+                interpreted, self.clear_reads, self.reason,
+                self.reading_assumption, self.near_reads))
         else:
             self._send(radio, "OBSTACLE_ERROR|%s|UNSUPPORTED_COMMAND" % (
                 self.event_id or "NONE"))
@@ -188,15 +199,6 @@ class ObstacleController:
                     self.clear_reads += 1
                     if self.clear_reads >= CLEAR_SAMPLES:
                         self._resume(radio)
-        if (self.peer is not None and
-                (self.last_telemetry_ms is None or
-                 ticks_diff(now, self.last_telemetry_ms) >= TELEMETRY_MS)):
-            self.last_telemetry_ms = now
-            raw = "INVALID" if self.measured_cm is None else "%.1f" % self.measured_cm
-            interpreted = "%.1f" % self.distance_cm if self.distance_cm is not None else "INVALID"
-            self._send(radio, "OBSTACLE_READING|%s|%s|%s|%s|%d|%d" % (
-                raw, self.mode, interpreted, self.reading_assumption,
-                self.clear_reads, self.near_reads))
         if self.mode == self.BLOCKED and self.event_id is not None:
             if self.last_tx_ms is None or ticks_diff(now, self.last_tx_ms) >= ALERT_REPEAT_MS:
                 mission = self.c.get("active_tile_mission")

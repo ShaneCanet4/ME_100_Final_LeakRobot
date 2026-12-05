@@ -161,11 +161,14 @@ paused path. You can use **Set obstacle clear** to clear the obstacle state;
 three new consecutive valid readings below 20 cm are then required to stop again.
 Because invalid echoes count as far, this policy can allow motion without a
 current valid range; validate it on the hardware. Use appropriate level shifting on ECHO if
-the sensor outputs 5 V; ESP32 GPIOs are not 5 V tolerant. The robot sends
-`OBSTACLE_READING` telemetry every 500 ms with the raw sample, mode,
-interpreted distance, validity assumption, clear-sample count, and consecutive
-near-reading count. Obstacle events are
-reported as `OBSTACLE_STOP` and `OBSTACLE_RESUMED`. These safety inputs stop
+the sensor outputs 5 V; ESP32 GPIOs are not 5 V tolerant. Range telemetry is
+not streamed continuously. In the hardware setup window, **Read water signal**
+queries the GPIO16 high/low level and water state; **Read ultrasonic signal**
+queries the latest echo pulse duration, raw measured range, interpreted range,
+and safety counters. These readings show the signal seen by the firmware; the
+water sensor must be physically switched between dry and wet to verify both
+levels. Obstacle events are reported as `OBSTACLE_STOP` and `OBSTACLE_RESUMED`.
+These safety inputs stop
 the robot but do not reroute it or provide localization.
 
 Robot hardware mode has a two-hop startup check. The desktop first identifies

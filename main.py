@@ -244,6 +244,8 @@ local_setup_port_menu = None
 hardware_setup_window = None
 hardware_setup_port_menu = None
 hardware_setup_status = None
+hardware_water_sensor_status = None
+hardware_obstacle_sensor_status = None
 hardware_setup_radio_button = None
 hardware_setup_pulse_button = None
 hardware_setup_apply_button = None
@@ -1548,6 +1550,7 @@ def on_run_mode_selected():
 def open_hardware_setup():
     """Guide the operator through USB/radio checks and optional calibration."""
     global hardware_setup_window, hardware_setup_port_menu, hardware_setup_status
+    global hardware_water_sensor_status, hardware_obstacle_sensor_status
     global hardware_setup_radio_button, hardware_setup_pulse_button
     global hardware_setup_apply_button, hardware_setup_start_button
     global hardware_setup_distance_var, hardware_setup_track_var
@@ -1607,17 +1610,30 @@ def open_hardware_setup():
         body, text="Retry robot radio ping", command=request_hardware_setup_radio)
     hardware_setup_radio_button.grid(row=4, column=0, sticky="w", pady=(0, 8))
     ttk.Button(
-        body, text="Check obstacle sensor",
-        command=lambda: send_esp32_line("OBSTACLE_QUERY"),
+        body, text="Read water signal",
+        command=request_water_sensor_check,
     ).grid(row=4, column=1, sticky="w", padx=(8, 0), pady=(0, 8))
+    ttk.Button(
+        body, text="Read ultrasonic signal",
+        command=request_obstacle_sensor_check,
+    ).grid(row=4, column=2, sticky="w", padx=(8, 0), pady=(0, 8))
     ttk.Button(
         body, text="Set obstacle clear",
         command=lambda: send_esp32_line("OBSTACLE_CLEAR"),
-    ).grid(row=4, column=2, sticky="w", padx=(8, 0), pady=(0, 8))
+    ).grid(row=4, column=3, sticky="w", padx=(8, 0), pady=(0, 8))
+
+    hardware_water_sensor_status = tk.StringVar(
+        value="Water GPIO16: not checked (digital input; HIGH means wet).")
+    ttk.Label(body, textvariable=hardware_water_sensor_status, wraplength=560,
+              justify="left").grid(row=5, column=0, columnspan=4, sticky="w")
+    hardware_obstacle_sensor_status = tk.StringVar(
+        value="Ultrasonic GPIO17/18: not checked (echo pulse and measured range).")
+    ttk.Label(body, textvariable=hardware_obstacle_sensor_status, wraplength=560,
+              justify="left").grid(row=6, column=0, columnspan=4, sticky="w")
 
     calibration_frame = ttk.LabelFrame(
         body, text="Measure drive speed at the 75% PWM limit", padding=8)
-    calibration_frame.grid(row=5, column=0, columnspan=4, sticky="ew", pady=4)
+    calibration_frame.grid(row=7, column=0, columnspan=4, sticky="ew", pady=4)
     ttk.Label(
         calibration_frame,
         text=("One forward pulse on both motors: 49151/65535 duty (75%) for 1500 ms. "
@@ -1647,9 +1663,9 @@ def open_hardware_setup():
 
     hardware_setup_start_button = ttk.Button(
         body, text="Start robot search", command=begin_hardware_search)
-    hardware_setup_start_button.grid(row=6, column=3, sticky="e", pady=(10, 0))
+    hardware_setup_start_button.grid(row=8, column=3, sticky="e", pady=(10, 0))
     ttk.Button(body, text="View serial token log", command=open_robot_control).grid(
-        row=6, column=0, sticky="w", pady=(10, 0))
+        row=8, column=0, sticky="w", pady=(10, 0))
     if hardware_setup_stage == "closed":
         hardware_setup_stage = "connect_usb"
     if usb_link_ready and hardware_setup_stage == "connect_usb":
@@ -1662,6 +1678,28 @@ def open_hardware_setup():
     update_hardware_setup_controls()
     if usb_link_ready and hardware_setup_stage == "usb_verified" and not hardware_setup_radio_verified:
         request_hardware_setup_radio()
+
+
+def request_water_sensor_check():
+    if hardware_water_sensor_status is not None:
+        hardware_water_sensor_status.set("Water GPIO16: waiting for robot reply...")
+    if not usb_link_ready:
+        if hardware_water_sensor_status is not None:
+            hardware_water_sensor_status.set("Water GPIO16: connect and identify the control board first.")
+        return
+    if not send_esp32_line("LEAK_QUERY") and hardware_water_sensor_status is not None:
+        hardware_water_sensor_status.set("Water GPIO16: query could not be sent.")
+
+
+def request_obstacle_sensor_check():
+    if hardware_obstacle_sensor_status is not None:
+        hardware_obstacle_sensor_status.set("Ultrasonic GPIO17/18: waiting for robot reply...")
+    if not usb_link_ready:
+        if hardware_obstacle_sensor_status is not None:
+            hardware_obstacle_sensor_status.set("Ultrasonic GPIO17/18: connect and identify the control board first.")
+        return
+    if not send_esp32_line("OBSTACLE_QUERY") and hardware_obstacle_sensor_status is not None:
+        hardware_obstacle_sensor_status.set("Ultrasonic GPIO17/18: query could not be sent.")
 
 
 def update_hardware_setup_controls():
@@ -2335,8 +2373,22 @@ def handle_robot_radio_event(line):
         append_serial_log("Robot water alert reset: " + "|".join(robot_fields[1:]))
         return
 
+    if kind == "LEAK_STATUS" and len(robot_fields) >= 4:
+        level = "HIGH / WET" if robot_fields[3] == "1" else "LOW / DRY"
+        message = "Water GPIO16 signal: %s; state %s; event %s." % (
+            level, robot_fields[2], robot_fields[1])
+        if hardware_water_sensor_status is not None:
+            hardware_water_sensor_status.set(message)
+        append_serial_log("Robot water sensor: " + "|".join(robot_fields[1:]))
+        return
+
+    # Ignore legacy periodic range telemetry. New firmware sends sensor values
+    # only after an operator query, keeping the USB bridge and UI log quiet.
+    if kind == "OBSTACLE_READING":
+        return
+
     if kind in ("OBSTACLE_STATUS", "OBSTACLE_ERROR", "OBSTACLE_STOP",
-                "OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK", "OBSTACLE_READING"):
+                "OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK"):
         detail = "|".join(robot_fields[1:])
         append_serial_log("Robot obstacle safety: " + detail)
         if kind == "OBSTACLE_STOP" and len(robot_fields) >= 2:
@@ -2352,24 +2404,34 @@ def handle_robot_radio_event(line):
             clear_sensor_event(robot_fields[1])
             redraw()
         if hardware_setup_status is not None:
-            if kind == "OBSTACLE_READING" and len(robot_fields) >= 6:
-                hardware_setup_status.set(
-                    "Obstacle live: raw %s cm, mode %s, interpreted %s cm, %s, clear reads %s, near confirmations %s/3." % (
-                        robot_fields[1], robot_fields[2], robot_fields[3],
-                        robot_fields[4], robot_fields[5],
-                        robot_fields[6] if len(robot_fields) > 6 else "?"))
+            if kind == "OBSTACLE_STATUS" and len(robot_fields) >= 10:
+                echo_us = robot_fields[3]
+                measured = robot_fields[4]
+                interpreted = robot_fields[5]
+                clear_reads = robot_fields[6]
+                reason = robot_fields[7]
+                assumption = robot_fields[8]
+                near_reads = robot_fields[9]
+                sensor_text = (
+                    "Ultrasonic GPIO17/18: echo %s us; measured range %s cm; "
+                    "interpreted %s cm (%s); safety %s, near %s/3, clear %s/3, %s." % (
+                        echo_us, measured, interpreted, assumption,
+                        robot_fields[2], near_reads, clear_reads, reason))
+                if hardware_obstacle_sensor_status is not None:
+                    hardware_obstacle_sensor_status.set(sensor_text)
+                if hardware_setup_status is not None:
+                    hardware_setup_status.set(sensor_text)
                 if robot_fields[2] == "CLEAR":
                     maybe_recheck_robot_after_clear()
                 else:
                     hardware_setup_clear_recheck_sent = False
-            elif kind == "OBSTACLE_STATUS" and len(robot_fields) >= 4:
-                assumption = robot_fields[6] if len(robot_fields) > 6 else "UNKNOWN"
-                hardware_setup_status.set(
-                    "Obstacle sensor: mode %s, distance %s cm, clear samples %s (%s). "
-                    "Three consecutive valid readings below 20 cm trigger a stop; invalid readings count as far." % (
-                        robot_fields[2], robot_fields[3],
-                        robot_fields[4] if len(robot_fields) > 4 else "?",
-                        assumption))
+            elif kind == "OBSTACLE_STATUS":
+                if hardware_obstacle_sensor_status is not None:
+                    hardware_obstacle_sensor_status.set(
+                        "Ultrasonic status reply is from older firmware; re-upload esp32_robot_control.py and obstacle_safety.py.")
+                if hardware_setup_status is not None:
+                    hardware_setup_status.set(
+                        "Ultrasonic status reply is from older firmware; re-upload esp32_robot_control.py and obstacle_safety.py.")
                 if robot_fields[2] == "CLEAR":
                     maybe_recheck_robot_after_clear()
                 else:
@@ -2739,7 +2801,12 @@ def poll_serial_events():
                 line = esp32_link.events.get_nowait()
             except Exception:
                 break
-            append_serial_log("ESP32 -> PC: " + line)
+            rx_fields = line.split("|", 2)
+            is_legacy_range_stream = (
+                len(rx_fields) == 3 and rx_fields[0] == "RX" and
+                rx_fields[2].startswith("OBSTACLE_READING|"))
+            if not is_legacy_range_stream:
+                append_serial_log("ESP32 -> PC: " + line)
             if line.startswith("READY|"):
                 fake_robot_mode = False
                 fake_robot_mode_pending = None
