@@ -1670,9 +1670,7 @@ def update_hardware_setup_controls():
     busy = hardware_setup_stage in ("checking_radio", "pulse_running", "configuring", "validating")
     if hardware_setup_radio_button is not None:
         hardware_setup_radio_button.configure(
-            state="normal" if usb_link_ready and not busy
-            and (not hardware_setup_radio_verified or hardware_setup_stage == "radio_error")
-            else "disabled")
+            state="normal" if usb_link_ready and not busy else "disabled")
     if hardware_setup_pulse_button is not None:
         hardware_setup_pulse_button.configure(
             state="normal" if hardware_setup_stage in ("needs_calibration", "measure", "ready", "pulse_error")
@@ -2382,6 +2380,14 @@ def handle_robot_radio_event(line):
             elif kind == "OBSTACLE_ERROR" and len(robot_fields) >= 3:
                 hardware_setup_status.set(
                     "Obstacle safety is blocking motion: " + detail.replace("|", ", "))
+                if (hardware_calibration_token is not None and
+                        active_motor_test_token == hardware_calibration_token):
+                    active_motor_test_token = None
+                    hardware_setup_stage = "pulse_error"
+                    hardware_radio_ready = False
+                    hardware_setup_status.set(
+                        "Calibration pulse was rejected by obstacle safety. Retry the radio check to restore readiness, or retry calibration after the sensor clears.")
+                    update_hardware_setup_controls()
         return
 
     if kind == "RADIO_PONG" and len(robot_fields) >= 2:

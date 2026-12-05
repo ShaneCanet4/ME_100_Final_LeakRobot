@@ -611,6 +611,10 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
     try:
         if obstacle.handle_command(radio, sender_mac, text):
             return last_done
+        if text.startswith(("MOTOR_TEST|", "SEG|", "MOVE|", "MISSION_START|")):
+            # Refresh the range state before the safety gate evaluates this
+            # command, avoiding a stale-reading rejection at a valid distance.
+            obstacle.service(radio)
         if obstacle.blocked() and not (text.startswith(("MISSION_STOP|", "RADIO_PING|",
                 "LEAK_", "PATH_CONFIG|", "MOTOR_STOP|"))):
             distance = ("INVALID" if obstacle.distance_cm is None
