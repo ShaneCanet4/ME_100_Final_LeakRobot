@@ -3382,7 +3382,10 @@ def open_robot_control():
 
     control_window = tk.Toplevel(window)
     control_window.title("ESP32 Robot Control")
-    control_window.geometry("680x840")
+    control_window.geometry("%dx%d" % (
+        min(760, max(620, control_window.winfo_screenwidth() - 60)),
+        min(840, max(420, control_window.winfo_screenheight() - 80)),
+    ))
     control_window.protocol("WM_DELETE_WINDOW", close_robot_control)
     ttk.Label(
         control_window,
@@ -3711,6 +3714,10 @@ def open_robot_control():
     control_window.columnconfigure(0, weight=1)
     control_log = tk.Text(log_frame, height=9, width=68, state="disabled", wrap="word")
     control_log.grid(row=0, column=0, sticky="nsew")
+    log_scrollbar = ttk.Scrollbar(
+        log_frame, orient="vertical", command=control_log.yview)
+    log_scrollbar.grid(row=0, column=1, sticky="ns")
+    control_log.configure(yscrollcommand=log_scrollbar.set)
     control_log.configure(state="normal")
     for previous_line in serial_log_history:
         control_log.insert("end", previous_line + "\n")
