@@ -117,6 +117,7 @@ completed_path_records = []        # Previous finished patterns for saving/expor
 spill_points = []                   # Exact spill coordinates: tile plus local x/y.
 obstacle_alert_tiles = {}           # Active robot obstacle event IDs by map tile.
 water_alert_tiles = {}              # Active robot water event IDs by map tile.
+sensor_alert_popups = {}            # Seen active sensor event IDs -> popup or dismissed.
 spill_mode = False                  # When True, clicks place spills in two steps.
 spill_selection_cell = None          # Tile chosen before selecting its small patch.
 detected_spill_indices = set()       # Do not repeatedly stop for one detected patch.
@@ -2329,6 +2330,65 @@ def clear_sensor_event(event_id):
         for cell, active_id in list(alert_map.items()):
             if active_id == event_id:
                 del alert_map[cell]
+    popup = sensor_alert_popups.pop(event_id, None)
+    if popup is not None:
+        try:
+            if popup.winfo_exists():
+                popup.destroy()
+        except tk.TclError:
+            pass
+
+
+def show_sensor_alert_popup(kind, event_id):
+    """Open one non-modal alert window per sensor event, despite retries."""
+    if event_id in sensor_alert_popups:
+        return False
+    title = "Leak detected" if kind == "water" else "Obstacle detected"
+    popup = tk.Toplevel(window)
+    popup.title(title)
+    popup.transient(window)
+    popup.resizable(False, False)
+    sensor_alert_popups[event_id] = popup
+
+    def dismiss():
+        sensor_alert_popups[event_id] = None
+        try:
+            popup.destroy()
+        except tk.TclError:
+            pass
+
+    popup.protocol("WM_DELETE_WINDOW", dismiss)
+    body = ttk.Frame(popup, padding=16)
+    body.grid(sticky="nsew")
+    ttk.Label(body, text=title, font=("TkDefaultFont", 13, "bold")).grid(
+        row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+    if kind == "water":
+        detail = "Water input is active. Robot motion is stopped; choose how to handle this event."
+        ttk.Label(body, text=detail, wraplength=360, justify="left").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        def decide(command):
+            if send_esp32_line("%s|%s" % (command, event_id)):
+                status_text.set("Leak decision sent; waiting for the robot's dry-state check.")
+                dismiss()
+
+        ttk.Button(body, text="Decline; resume when dry",
+                   command=lambda: decide("LEAK_DECLINE")).grid(
+                       row=2, column=0, sticky="w", padx=(0, 8))
+        ttk.Button(body, text="Accept; lock robot",
+                   command=lambda: decide("LEAK_ACCEPT")).grid(
+                       row=2, column=1, sticky="w")
+        ttk.Button(body, text="Dismiss", command=dismiss).grid(
+            row=3, column=1, sticky="e", pady=(8, 0))
+    else:
+        ttk.Label(
+            body,
+            text="The robot stopped after three consecutive near readings. It can resume after three far readings.",
+            wraplength=360, justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(0, 8))
+        ttk.Button(body, text="Dismiss", command=dismiss).grid(
+            row=2, column=0, sticky="e")
+    return True
 
 
 def handle_robot_radio_event(line):
@@ -2354,9 +2414,10 @@ def handle_robot_radio_event(line):
         if cell is not None:
             water_alert_tiles[cell] = event_id
             redraw()
-        append_serial_log("Robot water alert: " + "|".join(robot_fields[1:]))
-        status_text.set("Water sensor alert: tile %d, %d" % cell if cell else
-                        "Water sensor alert received; robot tile is unknown")
+        if show_sensor_alert_popup("water", event_id):
+            append_serial_log("Robot water alert: " + "|".join(robot_fields[1:]))
+            status_text.set("Water sensor alert: tile %d, %d" % cell if cell else
+                            "Water sensor alert received; robot tile is unknown")
         return
 
     if kind == "LEAK_CLEARED" and len(robot_fields) >= 2:
@@ -2390,7 +2451,8 @@ def handle_robot_radio_event(line):
     if kind in ("OBSTACLE_STATUS", "OBSTACLE_ERROR", "OBSTACLE_STOP",
                 "OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK"):
         detail = "|".join(robot_fields[1:])
-        append_serial_log("Robot obstacle safety: " + detail)
+        if kind != "OBSTACLE_STOP":
+            append_serial_log("Robot obstacle safety: " + detail)
         if kind == "OBSTACLE_STOP" and len(robot_fields) >= 2:
             hardware_setup_clear_recheck_sent = False
             mission_id = robot_fields[2] if len(robot_fields) >= 3 else "NONE"
@@ -2398,8 +2460,10 @@ def handle_robot_radio_event(line):
             if cell is not None:
                 obstacle_alert_tiles[cell] = robot_fields[1]
                 redraw()
-            status_text.set("Obstacle detected: tile %d, %d" % cell if cell else
-                            "Obstacle detected; robot tile is unknown")
+            if show_sensor_alert_popup("obstacle", robot_fields[1]):
+                append_serial_log("Robot obstacle safety: " + detail)
+                status_text.set("Obstacle detected: tile %d, %d" % cell if cell else
+                                "Obstacle detected; robot tile is unknown")
         elif kind in ("OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK") and len(robot_fields) >= 2:
             clear_sensor_event(robot_fields[1])
             redraw()

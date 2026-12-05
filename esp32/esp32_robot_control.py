@@ -45,6 +45,7 @@ except Exception as error:
 
 radio_pixel_started_ms = None
 radio_pixel_duration_ms = 250
+safety_pixel_color = (0, 0, 0)
 
 
 def flash_radio_pixel(color, duration_ms=250):
@@ -61,13 +62,40 @@ def flash_radio_pixel(color, duration_ms=250):
 
 
 def service_radio_pixel():
-    global radio_pixel_started_ms
+    global radio_pixel_started_ms, safety_pixel_color
     if radio_pixel is None or radio_pixel_started_ms is None:
         return
     if ticks_diff(ticks_ms(), radio_pixel_started_ms) >= radio_pixel_duration_ms:
         radio_pixel[0] = (0, 0, 0)
         radio_pixel.write()
+        safety_pixel_color = (0, 0, 0)
         radio_pixel_started_ms = None
+
+
+def set_safety_pixel(color):
+    """Keep the pixel quiet at idle and lit while a sensor alert is active."""
+    global radio_pixel_started_ms, safety_pixel_color
+    if radio_pixel is None:
+        return
+    if safety_pixel_color == color and radio_pixel_started_ms is None:
+        return
+    try:
+        radio_pixel[0] = color
+        radio_pixel.write()
+        safety_pixel_color = color
+        radio_pixel_started_ms = None
+    except Exception as error:
+        sys.stdout.write("NEOPIXEL_ERROR|%s\n" % str(error).replace("|", "/"))
+
+
+def service_safety_indicators():
+    """Show only sensor state transitions; never paint live range values."""
+    if water.blocked():
+        set_safety_pixel((0, 0, 255))
+    elif obstacle.blocked():
+        set_safety_pixel((255, 0, 0))
+    else:
+        set_safety_pixel((0, 0, 0))
 
 
 def show_status(*lines):
@@ -224,7 +252,7 @@ def service_water(radio):
         water_cleared_pending = None
         pause_for_leak()
         sys.stdout.write("WATER_INTERRUPT|%s\n" % water.event_id)
-        show_status("LEAK DETECTED", "Motors stopped", water.event_id)
+        show_status("LEAK DETECTED", "Motors stopped")
     elif change == "RESUME":
         job = active_path_job
         if job is not None and job.get("paused") and not obstacle.blocked():
@@ -279,6 +307,7 @@ def handle_water_command(radio, peer_mac, text):
         abort_for_leak()
     elif action == "RESET":
         stop_motors()
+        show_status("LEAK RESET", "Recalibrate to move")
     if status in ("DECLINED_WAIT_DRY", "ACCEPTED_LOCKED"):
         send_reply(radio, peer_mac, "LEAK_DECISION_ACK|%s|%s" % (fields[1], status))
     elif status == "READY_RECALIBRATE":
@@ -853,6 +882,7 @@ if main_peer_mac is not None:
     except Exception as error:
         sys.stdout.write("ESPNOW_PEER_ERROR|%s\n" % str(error).replace("|", "/"))
 last_done = None
+displayed_obstacle_event_id = None
 robot_pose = (START_X_FT, START_Y_FT, START_HEADING_DEGREES)
 serial_poll = uselect.poll()
 serial_poll.register(sys.stdin, uselect.POLLIN)
@@ -883,8 +913,6 @@ while True:
         received = radio.irecv(0)
         if received and received[0] is not None and received[1] is not None:
             sender_mac, raw_payload = received
-            # Signal every received packet, matching the standalone receiver test.
-            flash_radio_pixel((0, 255, 255))
             if sender_mac != main_peer_mac:
                 sys.stdout.write("RX_IGNORED|%s\n" % format_mac(sender_mac))
                 flash_radio_pixel((255, 0, 0))
@@ -900,8 +928,6 @@ while True:
                 loop_phase = "decode"
                 message = raw_payload.decode()
                 sys.stdout.write("RX|%s|%s\n" % (format_mac(sender_mac), message))
-                loop_phase = "display-rx"
-                show_status("RADIO RX", message)
                 loop_phase = "parse-and-reply"
                 last_done = handle_radio_message(
                     radio, main_peer_mac, raw_payload, None, last_done
@@ -910,6 +936,14 @@ while True:
         try:
             service_water(radio)
             obstacle.service(radio)
+            if obstacle.mode == obstacle.BLOCKED and obstacle.event_id is not None:
+                if obstacle.event_id != displayed_obstacle_event_id:
+                    show_status("OBSTACLE DETECTED", "Motors stopped")
+                    displayed_obstacle_event_id = obstacle.event_id
+            elif displayed_obstacle_event_id is not None:
+                show_status("OBSTACLE CLEAR")
+                displayed_obstacle_event_id = None
+            service_safety_indicators()
             loop_phase = "motor-service"
             if not water.blocked() and not obstacle.blocked():
                 service_motor_test(radio)

@@ -115,6 +115,8 @@ except Exception as error:
 # Poll USB serial without blocking ESP-NOW message reception.
 serial_poll = uselect.poll()
 serial_poll.register(sys.stdin, uselect.POLLIN)
+displayed_water_event_id = None
+displayed_obstacle_event_id = None
 
 actual_channel = sta.config("channel")
 ready_line = "READY|%d|%s|%s" % (actual_channel, mac_to_text(sta.config("mac")),
@@ -399,7 +401,24 @@ while True:
         except Exception:
             robot_text = "<non-text-payload>"
         write_pc("RX|%s|%s" % (mac_to_text(sender_mac), robot_text))
-        show_status("Robot: " + robot_text)
+        # Keep the bridge display focused on sensor state transitions. Raw
+        # readings and retry packets still reach the desktop but do not redraw
+        # this screen on every radio message.
+        robot_fields = robot_text.split("|")
+        if robot_fields[0] == "LEAK_ALERT" and len(robot_fields) >= 2:
+            if robot_fields[1] != displayed_water_event_id:
+                displayed_water_event_id = robot_fields[1]
+                show_status("LEAK DETECTED", "Robot stopped")
+        elif robot_fields[0] == "OBSTACLE_STOP" and len(robot_fields) >= 2:
+            if robot_fields[1] != displayed_obstacle_event_id:
+                displayed_obstacle_event_id = robot_fields[1]
+                show_status("OBSTACLE DETECTED", "Robot stopped")
+        elif robot_fields[0] in ("LEAK_CLEARED", "LEAK_RESET_ACK"):
+            displayed_water_event_id = None
+            show_status("LEAK CLEARED")
+        elif robot_fields[0] in ("OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK"):
+            displayed_obstacle_event_id = None
+            show_status("OBSTACLE CLEAR")
 
     # Forward one newline-terminated command from the computer, if available.
     if serial_poll.poll(0):

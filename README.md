@@ -137,9 +137,9 @@ the same `WIFI_CHANNEL`. The hard-coded peer addresses are robot
 `d0:cf:13:09:84:48` and control board `b8:f8:62:d7:84:cc`. For an
 Adafruit ESP32-S3 TFT Feather robot board, also copy
 `board_display.py`, `st7789py.py`, and `vga1_16x32.py` to the device root for
-on-screen status. On this Feather, the built-in NeoPixel flashes cyan when a
-radio packet arrives from the configured control MAC and red for a packet from
-another MAC. If `motor_test_protocol.py` is missing, the receiver still starts
+on-screen status. On this Feather, the built-in NeoPixel stays off during
+routine radio traffic, turns blue during a water alert, and red during a
+confirmed obstacle stop. If `motor_test_protocol.py` is missing, the receiver still starts
 for radio pings but reports `MOTOR_TEST_PROTOCOL_IMPORT_ERROR`; motor jogs then
 return `MOTOR_TEST_PROTOCOL_MISSING`. Copy that module to the device root to
 restore jog commands. `robot_motion.py` is an offline geometry helper and is
@@ -170,6 +170,14 @@ water sensor must be physically switched between dry and wet to verify both
 levels. Obstacle events are reported as `OBSTACLE_STOP` and `OBSTACLE_RESUMED`.
 These safety inputs stop
 the robot but do not reroute it or provide localization.
+
+Sensor alerts are event-driven. A water event turns the robot NeoPixel blue
+and shows **LEAK DETECTED** on its display; a confirmed obstacle turns it red
+and shows **OBSTACLE DETECTED**. The application opens one alert popup per
+event, even while the radio retries that alert. The water popup offers decline
+(resume only after stable dry input) or accept (lock motion); the obstacle
+popup reports the stop and can be dismissed while the robot waits for clear
+readings.
 
 Robot hardware mode has a two-hop startup check. The desktop first identifies
 the main-control board over USB with matching `PING|token` / `PONG|token`. It
