@@ -294,40 +294,44 @@ under the same supply, floor, and robot load intended for operation.
 
 ### PID experiment using the LSM6DSO IMU
 
-The `pid-exp` branch adds the LSM6DSO driver and a continuous IMU signal stream;
-it does not yet add PID motor control. The setup window's **Start IMU stream**
+The `pid-exp` branch adds the LSM6DSO driver, an adjustable experimental
+heading PID, and a continuous IMU signal stream. The setup window's **Start IMU stream**
 button sends readings to the PC at 10 Hz and **Stop IMU stream** ends the feed.
-The robot samples the sensor locally at a nominal 50 Hz, while the app displays
-the latest sample without adding every sample to the activity log or updating
-the control-board TFT. The planner's `SEG` packet already gives
-the robot a target distance and pivot/heading. The proposed controller would
-use gyro feedback to correct relative yaw and accelerometer data to explore
-short-segment distance feedback, with the existing measured speed retained as
-a feed-forward estimate. A short, physically checked forward pulse and a
-known-direction turn are needed to map the mounted IMU axes and signs to robot
-forward and positive rotation. The sensor is mounted with its +Z axis facing
-the vehicle front, so accelerometer Z is the forward-axis signal; yaw gyro
-axis still depends on the sensor's physical orientation. On the Adafruit
-ESP32-S3 TFT Feather, the
-firmware enables the shared STEMMA QT/TFT I2C power on GPIO21 and uses SCL
-GPIO41 and SDA GPIO42. It scans both common LSM6DSO addresses, 0x6A and 0x6B.
-Readings are sampled locally at a nominal 50 Hz, and the live feed is sent to
-the desktop only while its stream toggle is on; no I2C reads run in a timer
-interrupt. The drive calibration panel is collapsed by default because the
+The robot samples locally at a nominal 50 Hz. The app displays each received
+sample without adding it to the activity log or updating the control-board TFT.
+The planner's `SEG` packet gives the robot a target distance and pivot/heading.
+The implemented PID uses gyro feedback for relative yaw and heading, while
+calibrated speed remains the straight-distance feed-forward. The configured
+mounting is +X down, +Y right, and +Z forward, making gyro X the yaw-rate signal
+and accelerometer Z the forward-acceleration signal. Verify gyro sign with a
+known-direction turn; the setup window lets you choose +1 or -1. On the Adafruit
+ESP32-S3 TFT Feather, the firmware enables the shared STEMMA QT/TFT I2C power on
+GPIO21 and uses SCL GPIO41 and SDA GPIO42. It scans both common LSM6DSO addresses,
+0x6A and 0x6B. The live feed is sent only while its stream toggle is on; no I2C
+reads run in a timer interrupt. The default experimental gains are Kp=0.012, Ki=0, Kd=0.004 with
+gyro-X sign -1; these are initial TT-motor estimates, not tuned or validated
+values. The setup window lets the operator adjust the gains and enable state.
+**Apply PID settings** sends the values to the robot for the current session;
+they reset to firmware defaults on reboot.
+The PID holds heading during straight motor calibration and scheduled straight
+segments, and closes the loop on scheduled turns using integrated gyro X. The
+calibrated speed still determines straight-segment duration; straight distance
+is not yet closed-loop because double-integrated accelerometer data drifts.
+The drive calibration panel is collapsed by default because the
 robot already has saved speed and track-width values. Expanding it reveals an
 optional 75% motor pulse for cases where the operator wants to recalibrate.
 
 The distance estimate from double-integrated acceleration will drift, so this
 experiment cannot yet promise accurate distance or eliminate route-level
-position error. IMU feedback is expected to help first with relative turning
-and heading. Wheel encoders or another position reference may still be needed
-for dependable distance control. Until the hardware setup and controlled
-tests are complete, the current timed controller remains the operating
-baseline; PID output must remain separately gated and subordinate to water and
-obstacle stops. The detailed design and validation plan are in
+position error. IMU feedback corrects relative turning and heading, but wheel
+encoders or another position reference are still needed for dependable
+distance control. PID gains are starting estimates; the controller is enabled
+when the IMU is available and remains subordinate to water and obstacle stops.
+PID values are held in RAM and return to the firmware estimates after a reset.
+The detailed design and validation plan are in
 [`docs/system_design.tex`](docs/system_design.tex). This is AI-led design
-exploration based on engineering-student direction and ideas, not a validated
-PID implementation.
+exploration based on engineering-student direction and ideas; the firmware
+implementation is experimental and not yet physically validated.
 
 ### Robot ESP32 radio and motor jog test
 

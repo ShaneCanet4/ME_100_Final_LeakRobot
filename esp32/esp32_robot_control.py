@@ -161,6 +161,21 @@ PATH_DUTY_U16 = DEFAULT_PATH_DUTY_U16
 MAX_PATH_STEP_MS = 8000
 MAX_SEGMENT_DISTANCE_FT = 2.5
 MAX_TILE_SEGMENTS = 300
+# Experimental IMU heading PID. Gains scale motor correction as a fraction of
+# the calibrated base PWM per degree and per degree/second. These are cautious
+# TT-motor starting estimates, not physically tuned values.
+PID_ENABLED = True
+PID_KP = 0.012
+PID_KI = 0.000
+PID_KD = 0.004
+PID_GYRO_X_SIGN = -1
+PID_MAX_CORRECTION = 1.00
+PID_MAX_STEER_CORRECTION = 0.50
+PID_MIN_TURN_CORRECTION = 0.35
+PID_TURN_TOLERANCE_DEG = 2.0
+PID_RATE_TOLERANCE_DPS = 8.0
+PID_SETTLE_MS = 150
+PID_INTEGRAL_LIMIT = 50.0
 START_X_FT = DEFAULT_START_X_FT
 START_Y_FT = DEFAULT_START_Y_FT
 START_HEADING_DEGREES = DEFAULT_START_HEADING_DEGREES
@@ -204,6 +219,78 @@ def send_reply(radio, peer_mac, message):
 def stop_motors():
     if motor_driver is not None and hasattr(motor_driver, "stop"):
         motor_driver.stop()
+
+
+def new_heading_pid(target_degrees=0.0, turn=False):
+    """Start a relative heading estimate at the latest gyro sample."""
+    if not PID_ENABLED or imu_sensor is None or imu_gyro_dps is None:
+        return None
+    return {
+        "target": target_degrees,
+        "angle": 0.0,
+        "gyro_bias": imu_gyro_dps[0],
+        "integral": 0.0,
+        "last_sample_ms": imu_sample_ms,
+        "started_ms": ticks_ms(),
+        "settled_since": None,
+        "turn": turn,
+    }
+
+
+def update_heading_pid(state, base_duty, left_direction, right_direction):
+    """Update differential motor duty from gyro-X relative heading feedback."""
+    if state is None or imu_sensor is None:
+        return False
+    if imu_last_read_error is not None:
+        stop_motors()
+        return "ERROR"
+    if imu_gyro_dps is None:
+        return False
+    sample_ms = imu_sample_ms
+    if sample_ms is None or sample_ms == state["last_sample_ms"]:
+        return False
+    dt_ms = max(1, ticks_diff(sample_ms, state["last_sample_ms"]))
+    dt = min(dt_ms / 1000.0, 0.1)
+    state["last_sample_ms"] = sample_ms
+    yaw_rate = (imu_gyro_dps[0] - state["gyro_bias"]) * PID_GYRO_X_SIGN
+    state["angle"] += yaw_rate * dt
+    error = state["target"] - state["angle"]
+    state["integral"] = max(-PID_INTEGRAL_LIMIT, min(
+        PID_INTEGRAL_LIMIT, state["integral"] + error * dt))
+    if state["turn"]:
+        correction = PID_KP * error + PID_KI * state["integral"] - PID_KD * yaw_rate
+    else:
+        # Hold the initial heading during a straight calibration/path pulse.
+        correction = PID_KP * state["angle"] + PID_KI * state["integral"] + PID_KD * yaw_rate
+    correction_limit = PID_MAX_CORRECTION if state["turn"] else PID_MAX_STEER_CORRECTION
+    correction = max(-correction_limit, min(correction_limit, correction))
+
+    if state["turn"]:
+        if (abs(error) <= PID_TURN_TOLERANCE_DEG and
+                abs(yaw_rate) <= PID_RATE_TOLERANCE_DPS):
+            if state["settled_since"] is None:
+                state["settled_since"] = sample_ms
+            elif ticks_diff(sample_ms, state["settled_since"]) >= PID_SETTLE_MS:
+                stop_motors()
+                return True
+        else:
+            state["settled_since"] = None
+        if (abs(error) > PID_TURN_TOLERANCE_DEG and
+                abs(correction) < PID_MIN_TURN_CORRECTION and correction * error >= 0):
+            correction = PID_MIN_TURN_CORRECTION if error > 0 else -PID_MIN_TURN_CORRECTION
+
+    if state["turn"]:
+        turn_direction = 1 if correction >= 0 else -1
+        duty = int(max(0, min(motor_driver.MAX_DUTY_U16,
+                              base_duty * abs(correction))))
+        motor_driver.set_motors(duty, turn_direction, duty, -turn_direction)
+    else:
+        left_duty = int(max(0, min(motor_driver.MAX_DUTY_U16,
+                                   base_duty * (1.0 - correction))))
+        right_duty = int(max(0, min(motor_driver.MAX_DUTY_U16,
+                                    base_duty * (1.0 + correction))))
+        motor_driver.set_motors(left_duty, left_direction, right_duty, right_direction)
+    return False
 
 
 try:
@@ -327,6 +414,41 @@ def handle_imu_query(radio, peer_mac):
                    imu_address, ax, ay, az, gx, gy, gz))
 
 
+def handle_pid_config(radio, peer_mac, text):
+    """Apply experimental gyro-X heading PID settings while motion is idle."""
+    global PID_ENABLED, PID_KP, PID_KI, PID_KD, PID_GYRO_X_SIGN
+    fields = text.split("|")
+    try:
+        if len(fields) != 6 or fields[0] != "PID_CONFIG":
+            raise ValueError("BAD_FORMAT")
+        enabled_text = fields[1].upper()
+        if enabled_text not in ("ON", "OFF"):
+            raise ValueError("ENABLE_MUST_BE_ON_OR_OFF")
+        enabled = enabled_text == "ON"
+        kp, ki, kd = map(float, fields[2:5])
+        gyro_sign = int(fields[5])
+        if any(value != value or abs(value) == float("inf") for value in (kp, ki, kd)):
+            raise ValueError("NON_FINITE_GAIN")
+        if not (0 <= kp <= 0.1 and 0 <= ki <= 0.01 and 0 <= kd <= 0.1):
+            raise ValueError("GAIN_OUT_OF_RANGE")
+        if gyro_sign not in (-1, 1):
+            raise ValueError("GYRO_X_SIGN_MUST_BE_1_OR_MINUS_1")
+        if (active_motor_test is not None or active_path_job is not None or
+                active_tile_mission is not None):
+            raise ValueError("MOTION_BUSY")
+        if enabled and imu_sensor is None:
+            raise ValueError("IMU_NOT_INITIALIZED")
+        PID_ENABLED = enabled
+        PID_KP, PID_KI, PID_KD = kp, ki, kd
+        PID_GYRO_X_SIGN = gyro_sign
+        send_reply(radio, peer_mac,
+                   "PID_CONFIGURED|%s|%.4f|%.4f|%.4f|%d" % (
+                       enabled_text, PID_KP, PID_KI, PID_KD, PID_GYRO_X_SIGN))
+    except Exception as error:
+        reason = str(error).replace("|", "/").replace(" ", "_")
+        send_reply(radio, peer_mac, "PID_CONFIG_ERR|%s" % reason)
+
+
 def pause_for_leak():
     global active_motor_test, robot_pose_valid
     stop_motors()
@@ -335,6 +457,8 @@ def pause_for_leak():
         robot_pose_valid = False
     job = active_path_job
     if job is not None and not job.get("paused"):
+        if job.get("pid_state") is not None:
+            job["pid_resume"] = job["pid_state"]
         if "step_started_ms" in job:
             elapsed = max(0, ticks_diff(ticks_ms(), job["step_started_ms"]))
             job["remaining_ms"] = max(0, job["step_duration_ms"] - elapsed)
@@ -463,6 +587,10 @@ def handle_motor_test_message(radio, peer_mac, text):
     try:
         command = parse_motor_test_message(text)
         token = command["test_id"]
+        if (token.startswith("CAL") and PID_ENABLED and
+                (imu_sensor is None or imu_gyro_dps is None or
+                 imu_last_read_error is not None)):
+            raise RuntimeError("PID_IMU_NOT_READY")
         if active_motor_test is not None:
             send_reply(radio, peer_mac, "MOTOR_TEST_ERR|%s|MOTOR_TEST_BUSY" % token)
             return
@@ -478,6 +606,10 @@ def handle_motor_test_message(radio, peer_mac, text):
             "started_ms": ticks_ms(),
             "duration_ms": command["duration_ms"],
             "peer_mac": peer_mac,
+            "duty_u16": command["duty_u16"],
+            "direction_a": command["direction_a"],
+            "direction_b": command["direction_b"],
+            "pid_state": None,
         }
         # Acknowledge before motor power is applied so the immediate radio
         # reply is not exposed to the motor-start electrical transient.
@@ -488,10 +620,17 @@ def handle_motor_test_message(radio, peer_mac, text):
             raise RuntimeError("MOTOR_TEST_START_ACK_FAILED")
         motors_touched = True
         stop_motors()
-        motor_driver.set_motors(
-            command["duty_u16"], command["direction_a"],
-            command["duty_u16"], command["direction_b"],
-        )
+        if (PID_ENABLED and command["direction_a"] == 1
+                and command["direction_b"] == 1
+                and imu_sensor is not None):
+            active_motor_test["pid_state"] = new_heading_pid()
+            if active_motor_test["pid_state"] is not None:
+                active_motor_test["pid_base_duty"] = command["duty_u16"]
+        if active_motor_test["pid_state"] is None:
+            motor_driver.set_motors(
+                command["duty_u16"], command["direction_a"],
+                command["duty_u16"], command["direction_b"],
+            )
         show_status("MOTOR JOG", "Duty %d%%" % int(command["duty_u16"] * 100 / 65535),
                     "%d ms" % command["duration_ms"])
     except Exception as error:
@@ -504,10 +643,21 @@ def handle_motor_test_message(radio, peer_mac, text):
 
 
 def service_motor_test(radio):
-    """Stop a jog at its deadline, even if no STOP packet is sent."""
+    """Service the calibration heading hold and stop each jog at its deadline."""
     global active_motor_test
     if active_motor_test is None:
         return
+    if active_motor_test.get("pid_state") is not None:
+        outcome = update_heading_pid(
+            active_motor_test["pid_state"], active_motor_test["pid_base_duty"],
+            active_motor_test["direction_a"], active_motor_test["direction_b"])
+        if outcome == "ERROR":
+            token = active_motor_test["test_id"]
+            peer_mac = active_motor_test["peer_mac"]
+            stop_motors()
+            active_motor_test = None
+            send_reply(radio, peer_mac, "MOTOR_TEST_ERR|%s|PID_IMU_READ_FAILED" % token)
+            return
     elapsed = ticks_diff(ticks_ms(), active_motor_test["started_ms"])
     if elapsed >= active_motor_test["duration_ms"]:
         token = active_motor_test["test_id"]
@@ -553,7 +703,7 @@ def path_calibration_error():
 
 
 def schedule_segment(segment):
-    """Create bounded, open-loop pivot and drive steps for one waypoint."""
+    """Create bounded pivot and drive steps, retaining timed distance fallback."""
     issue = path_calibration_error()
     if issue:
         raise RuntimeError(issue)
@@ -566,30 +716,49 @@ def schedule_segment(segment):
         if duration > MAX_PATH_STEP_MS:
             raise ValueError("PIVOT_DURATION_OUT_OF_RANGE")
         direction = 1 if pivot > 0 else -1
-        steps.append((max(1, duration), direction, -direction))
+        steps.append((max(1, duration), direction, -direction, pivot))
     distance_mm = segment["distance_ft"] * 304.8
     if distance_mm > 0:
         duration = int(round(distance_mm * 1000.0 / DRIVE_SPEED_MM_S))
         if duration > MAX_PATH_STEP_MS:
             raise ValueError("DRIVE_DURATION_OUT_OF_RANGE")
-        steps.append((max(1, duration), 1, 1))
+        steps.append((max(1, duration), 1, 1, None))
     if not steps:
         raise ValueError("EMPTY_SEGMENT")
     return steps
 
 
 def start_path_step(job):
-    duration_ms, left_direction, right_direction = job["steps"][job["step_index"]]
+    duration_ms, left_direction, right_direction, turn_target = job["steps"][job["step_index"]]
+    nominal_duration_ms = duration_ms
     duration_ms = job.pop("remaining_ms", duration_ms)
     if water.blocked() or obstacle.blocked():
         job["remaining_ms"] = duration_ms
         job["paused"] = True
         return
-    motor_driver.set_motors(
-        PATH_DUTY_U16, left_direction, PATH_DUTY_U16, right_direction
-    )
+    stop_motors()
+    if PID_ENABLED and imu_sensor is not None:
+        job["pid_state"] = job.pop("pid_resume", None)
+        if job["pid_state"] is None:
+            job["pid_state"] = new_heading_pid(
+                turn_target if turn_target is not None else 0.0,
+                turn=turn_target is not None)
+        elif imu_gyro_dps is not None:
+            job["pid_state"]["last_sample_ms"] = imu_sample_ms
+            job["pid_state"]["gyro_bias"] = imu_gyro_dps[0]
+            job["pid_state"]["settled_since"] = None
+    else:
+        job["pid_state"] = None
+    if job["pid_state"] is None:
+        motor_driver.set_motors(
+            PATH_DUTY_U16, left_direction, PATH_DUTY_U16, right_direction
+        )
     job["step_started_ms"] = ticks_ms()
     job["step_duration_ms"] = duration_ms
+    job["step_timeout_ms"] = (max(nominal_duration_ms * 2,
+                                  nominal_duration_ms + 1500)
+                              if turn_target is not None and job["pid_state"] is not None
+                              else duration_ms)
 
 
 def service_path_execution(radio):
@@ -598,7 +767,35 @@ def service_path_execution(radio):
     job = active_path_job
     if job is None or water.blocked() or obstacle.blocked() or job.get("paused"):
         return
-    if ticks_diff(ticks_ms(), job["step_started_ms"]) < job["step_duration_ms"]:
+    elapsed_ms = ticks_diff(ticks_ms(), job["step_started_ms"])
+    step = job["steps"][job["step_index"]]
+    turn_target = step[3]
+    pid_state = job.get("pid_state")
+    if pid_state is not None:
+        settled = update_heading_pid(pid_state, PATH_DUTY_U16, step[1], step[2])
+        if settled == "ERROR":
+            mission_id, sequence = job["key"]
+            stop_motors()
+            active_path_job = None
+            active_tile_mission = None
+            robot_pose_valid = False
+            send_reply(radio, job["peer_mac"],
+                       "ERR|%s|%d|PID_IMU_READ_FAILED" % (mission_id, sequence))
+            return
+        if turn_target is not None and elapsed_ms >= job["step_timeout_ms"] and not settled:
+            mission_id, sequence = job["key"]
+            stop_motors()
+            active_path_job = None
+            active_tile_mission = None
+            robot_pose_valid = False
+            send_reply(radio, job["peer_mac"],
+                       "ERR|%s|%d|PID_TURN_TIMEOUT" % (mission_id, sequence))
+            return
+        if turn_target is not None and not settled:
+            return
+        if turn_target is None and elapsed_ms < job["step_duration_ms"]:
+            return
+    elif elapsed_ms < job["step_duration_ms"]:
         return
     motor_driver.stop()
     job["step_index"] += 1
@@ -749,6 +946,9 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
     try:
         if text == "IMU_QUERY":
             handle_imu_query(radio, sender_mac)
+            return last_done
+        if text.startswith("PID_CONFIG|"):
+            handle_pid_config(radio, sender_mac, text)
             return last_done
         if text == "IMU_STREAM|ON":
             if imu_sensor is None:

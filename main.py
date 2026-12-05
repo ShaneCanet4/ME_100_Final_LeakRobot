@@ -252,6 +252,16 @@ hardware_imu_stream_button = None
 hardware_imu_streaming = False
 hardware_calibration_frame = None
 hardware_calibration_visible_var = None
+hardware_pid_enabled_var = None
+hardware_pid_kp_var = None
+hardware_pid_ki_var = None
+hardware_pid_kd_var = None
+hardware_pid_gyro_sign_var = None
+hardware_pid_status = None
+hardware_pid_settings = {
+    "enabled": True, "kp": "0.012", "ki": "0.000", "kd": "0.004",
+    "gyro_sign": "-1",
+}
 hardware_setup_radio_button = None
 hardware_setup_pulse_button = None
 hardware_setup_apply_button = None
@@ -1559,6 +1569,8 @@ def open_hardware_setup():
     global hardware_water_sensor_status, hardware_obstacle_sensor_status
     global hardware_imu_sensor_status, hardware_imu_stream_button
     global hardware_calibration_frame, hardware_calibration_visible_var
+    global hardware_pid_enabled_var, hardware_pid_kp_var, hardware_pid_ki_var
+    global hardware_pid_kd_var, hardware_pid_gyro_sign_var, hardware_pid_status
     global hardware_setup_radio_button, hardware_setup_pulse_button
     global hardware_setup_apply_button, hardware_setup_start_button
     global hardware_setup_distance_var, hardware_setup_track_var
@@ -1647,12 +1659,47 @@ def open_hardware_setup():
     ttk.Label(body, textvariable=hardware_imu_sensor_status, wraplength=560,
               justify="left").grid(row=8, column=0, columnspan=4, sticky="w")
 
+    pid_frame = ttk.LabelFrame(body, text="Experimental IMU heading PID", padding=8)
+    pid_frame.grid(row=9, column=0, columnspan=4, sticky="ew", pady=(6, 2))
+    hardware_pid_enabled_var = tk.BooleanVar(value=hardware_pid_settings["enabled"])
+    ttk.Checkbutton(pid_frame, text="Enable PID on turns and straight runs",
+                    variable=hardware_pid_enabled_var).grid(
+                        row=0, column=0, columnspan=4, sticky="w")
+    hardware_pid_kp_var = tk.StringVar(value=hardware_pid_settings["kp"])
+    hardware_pid_ki_var = tk.StringVar(value=hardware_pid_settings["ki"])
+    hardware_pid_kd_var = tk.StringVar(value=hardware_pid_settings["kd"])
+    hardware_pid_gyro_sign_var = tk.StringVar(value=hardware_pid_settings["gyro_sign"])
+    ttk.Label(pid_frame, text="Kp").grid(row=1, column=0, sticky="e")
+    ttk.Entry(pid_frame, textvariable=hardware_pid_kp_var, width=9).grid(
+        row=1, column=1, padx=(4, 12), sticky="w")
+    ttk.Label(pid_frame, text="Ki").grid(row=1, column=2, sticky="e")
+    ttk.Entry(pid_frame, textvariable=hardware_pid_ki_var, width=9).grid(
+        row=1, column=3, padx=(4, 12), sticky="w")
+    ttk.Label(pid_frame, text="Kd").grid(row=1, column=4, sticky="e")
+    ttk.Entry(pid_frame, textvariable=hardware_pid_kd_var, width=9).grid(
+        row=1, column=5, padx=(4, 12), sticky="w")
+    ttk.Label(pid_frame, text="Gyro X sign").grid(row=1, column=6, sticky="e")
+    ttk.Combobox(pid_frame, textvariable=hardware_pid_gyro_sign_var,
+                 values=("-1", "1"), state="readonly", width=4).grid(
+                     row=1, column=7, padx=(4, 8), sticky="w")
+    ttk.Label(pid_frame, text="Normalized PWM gains; initial values are estimates, not tuned TT-motor measurements.",
+              wraplength=540, justify="left").grid(
+                  row=2, column=0, columnspan=8, sticky="w", pady=(4, 0))
+    ttk.Button(pid_frame, text="Apply PID settings",
+               command=apply_hardware_pid_settings).grid(
+                   row=3, column=0, columnspan=3, sticky="w", pady=(6, 2))
+    hardware_pid_status = tk.StringVar(
+        value=("Axes: +X down/yaw, +Y right, +Z forward. Starting TT-motor gains "
+               "are estimates; verify gyro sign and tune on a secured, clear path."))
+    ttk.Label(pid_frame, textvariable=hardware_pid_status, wraplength=540,
+              justify="left").grid(row=4, column=0, columnspan=8, sticky="w")
+
     hardware_calibration_visible_var = tk.BooleanVar(value=False)
     ttk.Checkbutton(
         body, text="Show optional drive calibration (moves the robot)",
         variable=hardware_calibration_visible_var,
         command=toggle_hardware_calibration_visibility,
-    ).grid(row=9, column=0, columnspan=4, sticky="w", pady=(6, 0))
+    ).grid(row=10, column=0, columnspan=4, sticky="w", pady=(6, 0))
     hardware_calibration_frame = ttk.LabelFrame(
         body, text="Optional drive calibration", padding=8)
     calibration_frame = hardware_calibration_frame
@@ -1684,14 +1731,14 @@ def open_hardware_setup():
     )
     hardware_setup_apply_button.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
     hardware_calibration_frame.grid(
-        row=10, column=0, columnspan=4, sticky="ew", pady=4)
+        row=11, column=0, columnspan=4, sticky="ew", pady=4)
     hardware_calibration_frame.grid_remove()
 
     hardware_setup_start_button = ttk.Button(
         body, text="Start robot search", command=begin_hardware_search)
-    hardware_setup_start_button.grid(row=11, column=3, sticky="e", pady=(10, 0))
+    hardware_setup_start_button.grid(row=12, column=3, sticky="e", pady=(10, 0))
     ttk.Button(body, text="View serial token log", command=open_robot_control).grid(
-        row=11, column=0, sticky="w", pady=(10, 0))
+        row=12, column=0, sticky="w", pady=(10, 0))
     if hardware_setup_stage == "closed":
         hardware_setup_stage = "connect_usb"
     if usb_link_ready and hardware_setup_stage == "connect_usb":
@@ -1730,10 +1777,10 @@ def request_obstacle_sensor_check():
 
 def toggle_imu_stream():
     global hardware_imu_streaming
-    if not usb_link_ready:
+    if not usb_link_ready or not hardware_setup_radio_verified:
         if hardware_imu_sensor_status is not None:
             hardware_imu_sensor_status.set(
-                "LSM6DSO: connect and identify the control board before streaming.")
+                "LSM6DSO: verify USB and robot radio before streaming.")
         return
     command = "IMU_STREAM|OFF" if hardware_imu_streaming else "IMU_STREAM|ON"
     if not send_esp32_line(command):
@@ -1750,6 +1797,35 @@ def toggle_imu_stream():
             else "LSM6DSO: stopping stream...")
 
 
+def apply_hardware_pid_settings():
+    if not usb_link_ready or not hardware_setup_radio_verified:
+        hardware_pid_status.set("Verify USB and the robot radio link before applying PID settings.")
+        return False
+    try:
+        kp = float(hardware_pid_kp_var.get())
+        ki = float(hardware_pid_ki_var.get())
+        kd = float(hardware_pid_kd_var.get())
+        gyro_sign = int(hardware_pid_gyro_sign_var.get())
+        if not all(math.isfinite(value) for value in (kp, ki, kd)):
+            raise ValueError("PID gains must be finite numbers.")
+        if not (0 <= kp <= 0.1 and 0 <= ki <= 0.01 and 0 <= kd <= 0.1):
+            raise ValueError("Use Kp/Kd 0–0.1 and Ki 0–0.01.")
+        if gyro_sign not in (-1, 1):
+            raise ValueError("Gyro X sign must be -1 or 1.")
+    except (TypeError, ValueError) as error:
+        hardware_pid_status.set("PID setting error: %s" % error)
+        return False
+    enabled = "ON" if hardware_pid_enabled_var.get() else "OFF"
+    command = "PID_CONFIG|%s|%.4f|%.4f|%.4f|%d" % (
+        enabled, kp, ki, kd, gyro_sign)
+    if send_esp32_line(command):
+        hardware_pid_status.set("Waiting for robot to apply PID settings...")
+        return True
+    else:
+        hardware_pid_status.set("Could not send PID settings.")
+        return False
+
+
 def close_hardware_setup():
     global hardware_imu_streaming
     if hardware_imu_streaming and usb_link_ready:
@@ -1763,7 +1839,7 @@ def toggle_hardware_calibration_visibility():
         return
     if hardware_calibration_visible_var.get():
         hardware_calibration_frame.grid(
-            row=10, column=0, columnspan=4, sticky="ew", pady=4)
+            row=11, column=0, columnspan=4, sticky="ew", pady=4)
     else:
         hardware_calibration_frame.grid_remove()
 
@@ -1851,6 +1927,8 @@ def run_drive_calibration_pulse():
             "Place the robot on a clear, level path and keep the motor-power disconnect reachable.",
             parent=hardware_setup_window):
         return
+    if not apply_hardware_pid_settings():
+        return
     token = "CAL%04d" % next_calibration_id
     next_calibration_id += 1
     try:
@@ -1868,7 +1946,10 @@ def run_drive_calibration_pulse():
     hardware_setup_stage = "pulse_running"
     hardware_radio_ready = False
     hardware_setup_status.set(
-        "Calibration pulse sent at 75% PWM. Keep clear and measure the robot only after MOTOR_TEST_DONE.")
+        ("Calibration pulse sent at 75% PWM with gyro-X heading PID. Keep clear "
+         "and measure only after MOTOR_TEST_DONE.")
+        if hardware_pid_enabled_var.get() else
+        "Calibration pulse sent at 75% PWM with PID disabled. Keep clear and measure only after MOTOR_TEST_DONE.")
     update_hardware_setup_controls()
     window.after(CALIBRATION_DURATION_MS + 2500, hardware_calibration_timeout, token)
 
@@ -2540,6 +2621,31 @@ def handle_robot_radio_event(line):
                 "LSM6DSO: streaming at 10 Hz; accel in g, gyro in degrees/second."
                 if hardware_imu_streaming else "LSM6DSO: stream stopped.")
         append_serial_log("Robot IMU stream " + robot_fields[1].lower())
+        return
+
+    if kind == "PID_CONFIGURED" and len(robot_fields) >= 6:
+        hardware_pid_enabled_var.set(robot_fields[1] == "ON")
+        hardware_pid_kp_var.set(robot_fields[2])
+        hardware_pid_ki_var.set(robot_fields[3])
+        hardware_pid_kd_var.set(robot_fields[4])
+        hardware_pid_gyro_sign_var.set(robot_fields[5])
+        hardware_pid_settings.update({
+            "enabled": robot_fields[1] == "ON", "kp": robot_fields[2],
+            "ki": robot_fields[3], "kd": robot_fields[4],
+            "gyro_sign": robot_fields[5],
+        })
+        hardware_pid_status.set(
+            "PID %s on robot: Kp %s, Ki %s, Kd %s; gyro X sign %s." % (
+                robot_fields[1], robot_fields[2], robot_fields[3],
+                robot_fields[4], robot_fields[5]))
+        append_serial_log("Robot accepted PID configuration")
+        return
+
+    if kind == "PID_CONFIG_ERR":
+        if hardware_pid_status is not None:
+            hardware_pid_status.set("Robot rejected PID settings: " +
+                                    "|".join(robot_fields[1:]))
+        append_serial_log("Robot PID configuration error: " + "|".join(robot_fields[1:]))
         return
 
     if kind == "IMU_ERROR":

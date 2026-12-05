@@ -81,6 +81,8 @@ class ObstacleController:
         self.c["stop_motors"]()
         job = self.c.get("active_path_job")
         if job is not None and not job.get("paused"):
+            if job.get("pid_state") is not None:
+                job["pid_resume"] = job["pid_state"]
             if "step_started_ms" in job:
                 elapsed = max(0, ticks_diff(ticks_ms(), job["step_started_ms"]))
                 job["remaining_ms"] = max(0, job["step_duration_ms"] - elapsed)
