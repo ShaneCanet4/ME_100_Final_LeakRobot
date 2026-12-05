@@ -1,8 +1,8 @@
 """Robot-side ESP-NOW receiver for motor jogs and scheduled tile paths.
 
-Copy this file, motor_driver.py, motor_test_protocol.py, water_safety.py, and
-obstacle_safety.py to the robot ESP32 root (the host-side source for each is in
-this esp32 folder). This firmware
+Copy this file, motor_driver.py, motor_test_protocol.py, water_safety.py,
+obstacle_safety.py, and lsm6dsox.py to the robot ESP32 root (the host-side
+source for each is in this esp32 folder). This firmware
 starts with the last measured calibration defaults in motor_test_protocol.py;
 the desktop can replace them at run time through its setup popup.
 The MOTOR_TEST path is a short manual jog. Planner paths use a declared tile
@@ -19,7 +19,7 @@ import neopixel
 import math
 import sys
 import uselect
-from machine import Pin
+from machine import I2C, Pin
 from time import sleep_ms, ticks_ms, ticks_diff
 
 # Optional Feather ESP32-S3 TFT status display, matching the control board.
@@ -217,6 +217,93 @@ except Exception as error:
         motor_driver.stop()
     while True:
         sleep_ms(1000)
+
+
+# The Adafruit ESP32-S3 TFT Feather routes its STEMMA QT bus through these
+# pins. GPIO21 also powers the TFT/STEMMA QT regulator on this board.
+IMU_I2C_BUS = 0
+IMU_SCL_GPIO = 41
+IMU_SDA_GPIO = 42
+IMU_POWER_GPIO = 21
+IMU_SAMPLE_MS = 20
+imu_sensor = None
+imu_i2c = None
+imu_address = None
+imu_accel_g = None
+imu_gyro_dps = None
+imu_sample_ms = None
+imu_last_read_error = None
+
+try:
+    from lsm6dsox import LSM6DSOX
+
+    imu_power = Pin(IMU_POWER_GPIO, Pin.OUT)
+    imu_power.value(1)
+    sleep_ms(50)
+    imu_i2c = I2C(IMU_I2C_BUS, scl=Pin(IMU_SCL_GPIO),
+                  sda=Pin(IMU_SDA_GPIO), freq=400000)
+    imu_devices = imu_i2c.scan()
+    for candidate_address in (0x6A, 0x6B):
+        if candidate_address in imu_devices:
+            try:
+                imu_sensor = LSM6DSOX(
+                    imu_i2c, address=candidate_address,
+                    gyro_odr=104, accel_odr=104,
+                    gyro_scale=1000, accel_scale=4)
+                imu_address = candidate_address
+                break
+            except OSError:
+                pass
+    if imu_sensor is None:
+        raise OSError("LSM6DSO not found at I2C 0x6A or 0x6B")
+    sys.stdout.write("IMU_READY|LSM6DSO|0x%02X|104HZ\n" % imu_address)
+except Exception as error:
+    imu_sensor = None
+    sys.stdout.write("IMU_INIT_ERROR|%s\n" % str(error).replace("|", "/"))
+
+
+def read_imu_sample():
+    """Read one IMU sample in normal loop context, never from an IRQ callback."""
+    global imu_accel_g, imu_gyro_dps, imu_sample_ms, imu_last_read_error
+    if imu_sensor is None:
+        return False
+    try:
+        accel = imu_sensor.accel()
+        gyro = imu_sensor.gyro()
+        imu_accel_g = accel
+        imu_gyro_dps = gyro
+        imu_sample_ms = ticks_ms()
+        imu_last_read_error = None
+        return True
+    except OSError as error:
+        message = str(error).replace("|", "/")
+        if message != imu_last_read_error:
+            sys.stdout.write("IMU_READ_ERROR|%s\n" % message)
+            imu_last_read_error = message
+        return False
+
+
+def service_imu():
+    """Refresh local IMU data at 50 Hz without transmitting telemetry."""
+    if imu_sensor is None:
+        return
+    now = ticks_ms()
+    if imu_sample_ms is None or ticks_diff(now, imu_sample_ms) >= IMU_SAMPLE_MS:
+        read_imu_sample()
+
+
+def handle_imu_query(radio, peer_mac):
+    if imu_sensor is None:
+        send_reply(radio, peer_mac, "IMU_ERROR|NOT_INITIALIZED")
+        return
+    if not read_imu_sample():
+        send_reply(radio, peer_mac, "IMU_ERROR|READ_FAILED")
+        return
+    ax, ay, az = imu_accel_g
+    gx, gy, gz = imu_gyro_dps
+    send_reply(radio, peer_mac,
+               "IMU_STATUS|READY|%02X|%.4f|%.4f|%.4f|%.3f|%.3f|%.3f" % (
+                   imu_address, ax, ay, az, gx, gy, gz))
 
 
 def pause_for_leak():
@@ -638,6 +725,9 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
         return last_done
 
     try:
+        if text == "IMU_QUERY":
+            handle_imu_query(radio, sender_mac)
+            return last_done
         if obstacle.handle_command(radio, sender_mac, text):
             return last_done
         if text.startswith(("MOTOR_TEST|", "SEG|", "MOVE|", "MISSION_START|")):
@@ -936,6 +1026,7 @@ while True:
         try:
             service_water(radio)
             obstacle.service(radio)
+            service_imu()
             if obstacle.mode == obstacle.BLOCKED and obstacle.event_id is not None:
                 if obstacle.event_id != displayed_obstacle_event_id:
                     show_status("OBSTACLE DETECTED", "Motors stopped")

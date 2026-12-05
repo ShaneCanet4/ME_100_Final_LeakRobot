@@ -247,6 +247,7 @@ hardware_setup_port_menu = None
 hardware_setup_status = None
 hardware_water_sensor_status = None
 hardware_obstacle_sensor_status = None
+hardware_imu_sensor_status = None
 hardware_setup_radio_button = None
 hardware_setup_pulse_button = None
 hardware_setup_apply_button = None
@@ -1552,6 +1553,7 @@ def open_hardware_setup():
     """Guide the operator through USB/radio checks and optional calibration."""
     global hardware_setup_window, hardware_setup_port_menu, hardware_setup_status
     global hardware_water_sensor_status, hardware_obstacle_sensor_status
+    global hardware_imu_sensor_status
     global hardware_setup_radio_button, hardware_setup_pulse_button
     global hardware_setup_apply_button, hardware_setup_start_button
     global hardware_setup_distance_var, hardware_setup_track_var
@@ -1631,10 +1633,17 @@ def open_hardware_setup():
         value="Ultrasonic GPIO17/18: not checked (echo pulse and measured range).")
     ttk.Label(body, textvariable=hardware_obstacle_sensor_status, wraplength=560,
               justify="left").grid(row=6, column=0, columnspan=4, sticky="w")
+    ttk.Button(body, text="Read IMU signals",
+               command=request_imu_sensor_check).grid(
+                   row=7, column=0, sticky="w", pady=(4, 0))
+    hardware_imu_sensor_status = tk.StringVar(
+        value="LSM6DSO IMU: not checked (accelerometer in g; gyro in degrees/second).")
+    ttk.Label(body, textvariable=hardware_imu_sensor_status, wraplength=560,
+              justify="left").grid(row=8, column=0, columnspan=4, sticky="w")
 
     calibration_frame = ttk.LabelFrame(
         body, text="Measure drive speed at the 75% PWM limit", padding=8)
-    calibration_frame.grid(row=7, column=0, columnspan=4, sticky="ew", pady=4)
+    calibration_frame.grid(row=9, column=0, columnspan=4, sticky="ew", pady=4)
     ttk.Label(
         calibration_frame,
         text=("One forward pulse on both motors: 49151/65535 duty (75%) for 1500 ms. "
@@ -1664,9 +1673,9 @@ def open_hardware_setup():
 
     hardware_setup_start_button = ttk.Button(
         body, text="Start robot search", command=begin_hardware_search)
-    hardware_setup_start_button.grid(row=8, column=3, sticky="e", pady=(10, 0))
+    hardware_setup_start_button.grid(row=10, column=3, sticky="e", pady=(10, 0))
     ttk.Button(body, text="View serial token log", command=open_robot_control).grid(
-        row=8, column=0, sticky="w", pady=(10, 0))
+        row=10, column=0, sticky="w", pady=(10, 0))
     if hardware_setup_stage == "closed":
         hardware_setup_stage = "connect_usb"
     if usb_link_ready and hardware_setup_stage == "connect_usb":
@@ -1701,6 +1710,17 @@ def request_obstacle_sensor_check():
         return
     if not send_esp32_line("OBSTACLE_QUERY") and hardware_obstacle_sensor_status is not None:
         hardware_obstacle_sensor_status.set("Ultrasonic GPIO17/18: query could not be sent.")
+
+
+def request_imu_sensor_check():
+    if hardware_imu_sensor_status is not None:
+        hardware_imu_sensor_status.set("LSM6DSO IMU: waiting for robot reply...")
+    if not usb_link_ready:
+        if hardware_imu_sensor_status is not None:
+            hardware_imu_sensor_status.set("LSM6DSO IMU: connect and identify the control board first.")
+        return
+    if not send_esp32_line("IMU_QUERY") and hardware_imu_sensor_status is not None:
+        hardware_imu_sensor_status.set("LSM6DSO IMU: query could not be sent.")
 
 
 def update_hardware_setup_controls():
@@ -2441,6 +2461,24 @@ def handle_robot_radio_event(line):
         if hardware_water_sensor_status is not None:
             hardware_water_sensor_status.set(message)
         append_serial_log("Robot water sensor: " + "|".join(robot_fields[1:]))
+        return
+
+    if kind == "IMU_STATUS" and len(robot_fields) >= 9:
+        message = (
+            "LSM6DSO 0x%s: accel (g) X=%s Y=%s Z=%s; gyro (deg/s) X=%s Y=%s Z=%s." % (
+                robot_fields[2], robot_fields[3], robot_fields[4],
+                robot_fields[5], robot_fields[6], robot_fields[7],
+                robot_fields[8]))
+        if hardware_imu_sensor_status is not None:
+            hardware_imu_sensor_status.set(message)
+        append_serial_log("Robot IMU sample: " + "|".join(robot_fields[1:]))
+        return
+
+    if kind == "IMU_ERROR":
+        message = "LSM6DSO IMU read failed: " + "|".join(robot_fields[1:])
+        if hardware_imu_sensor_status is not None:
+            hardware_imu_sensor_status.set(message)
+        append_serial_log("Robot IMU error: " + "|".join(robot_fields[1:]))
         return
 
     # Ignore legacy periodic range telemetry. New firmware sends sensor values

@@ -129,8 +129,9 @@ path** to send planner output.
 ### Robot receiver and path execution protocol
 
 Copy `esp32/esp32_robot_control.py`, `esp32/motor_driver.py`,
-`esp32/motor_test_protocol.py`, `esp32/water_safety.py`, and
-`esp32/obstacle_safety.py` to the robot ESP32 root using Thonny. Save
+`esp32/motor_test_protocol.py`, `esp32/water_safety.py`,
+`esp32/obstacle_safety.py`, and `esp32/lsm6dsox.py` to the robot ESP32 root
+using Thonny. Save
 `esp32_robot_control.py` on that board as `/main.py` so the new
 `PATH_CONFIG` calibration command is available after reset. Set both ESP32s to
 the same `WIFI_CHANNEL`. The hard-coded peer addresses are robot
@@ -292,14 +293,18 @@ under the same supply, floor, and robot load intended for operation.
 
 ### PID experiment using the LSM6DSO IMU
 
-The `pid-exp` branch documents an exploratory IMU feedback design; it does not
-yet add PID control to the firmware. The planner's `SEG` packet already gives
+The `pid-exp` branch adds the LSM6DSO driver and a one-shot **Read IMU signals**
+diagnostic; it does not yet add PID motor control. The planner's `SEG` packet already gives
 the robot a target distance and pivot/heading. The proposed controller would
 use gyro feedback to correct relative yaw and accelerometer data to explore
 short-segment distance feedback, with the existing measured speed retained as
 a feed-forward estimate. A short, physically checked forward pulse and a
 known-direction turn are needed to map the mounted IMU axes and signs to robot
-forward and positive rotation.
+forward and positive rotation. On the Adafruit ESP32-S3 TFT Feather, the
+firmware enables the shared STEMMA QT/TFT I2C power on GPIO21 and uses SCL
+GPIO41 and SDA GPIO42. It scans both common LSM6DSO addresses, 0x6A and 0x6B.
+Readings are sampled locally at a nominal 50 Hz for future control but are sent to the
+desktop only when requested; no I2C reads run in a timer interrupt.
 
 The distance estimate from double-integrated acceleration will drift, so this
 experiment cannot yet promise accurate distance or eliminate route-level
