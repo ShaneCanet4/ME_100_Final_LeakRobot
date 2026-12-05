@@ -154,16 +154,17 @@ resume. Accepting a leak locks motion; after the sensor is dry for 1.5 seconds,
 send `LEAK_RESET|event_id` to unlock and recalibrate.
 
 Connect the RCWL-1601 ultrasonic sensor TRIG to GPIO17 and ECHO to GPIO18.
-It stops motion below 10 cm and resumes after three readings at or above
-10 cm. An invalid echo is treated as far unless the latest valid distance was
-below 10 cm; after that near reading, invalid echoes remain treated as too
-close until a valid measurement returns. You can use **Set obstacle clear** to
-clear a startup block unless the sensor has confirmed an object within 10 cm.
-This dropout policy can allow motion without a current valid range, so validate
-it on the hardware. Use appropriate level shifting on ECHO if
+It stops motion only after ten consecutive valid readings below 20 cm. Any
+valid reading at or above 20 cm, and any invalid echo, counts as far and breaks
+the consecutive near-reading run. Once stopped, three far readings resume the
+paused path. You can use **Set obstacle clear** to clear the obstacle state;
+ten new consecutive valid readings below 20 cm are then required to stop again.
+Because invalid echoes count as far, this policy can allow motion without a
+current valid range; validate it on the hardware. Use appropriate level shifting on ECHO if
 the sensor outputs 5 V; ESP32 GPIOs are not 5 V tolerant. The robot sends
 `OBSTACLE_READING` telemetry every 500 ms with the raw sample, mode,
-interpreted distance, validity assumption, and clear-sample count. Obstacle events are
+interpreted distance, validity assumption, clear-sample count, and consecutive
+near-reading count. Obstacle events are
 reported as `OBSTACLE_STOP` and `OBSTACLE_RESUMED`. These safety inputs stop
 the robot but do not reroute it or provide localization.
 

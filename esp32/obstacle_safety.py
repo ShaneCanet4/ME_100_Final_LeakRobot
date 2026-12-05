@@ -5,12 +5,12 @@ from time import sleep_us, ticks_ms, ticks_diff
 
 TRIG_GPIO = 17
 ECHO_GPIO = 18
-STOP_CM = 10
-CLEAR_CM = 10
+STOP_CM = 20
+CLEAR_CM = 20
 CLEAR_SAMPLES = 3
+NEAR_CONFIRM_SAMPLES = 10
 SAMPLE_MS = 65
 ECHO_TIMEOUT_US = 25000
-STALE_MS = 250
 ALERT_REPEAT_MS = 1200
 TELEMETRY_MS = 500
 
@@ -42,16 +42,16 @@ class ObstacleController:
     def __init__(self, context, sonar=None):
         self.c = context
         self.sonar = sonar or RCWL1601()
-        self.mode = self.BLOCKED
-        self.distance_cm = None
+        # Start permissive: only ten consecutive valid near readings latch a stop.
+        self.mode = self.CLEAR
+        self.distance_cm = CLEAR_CM
         self.measured_cm = None
-        self.last_valid_distance_cm = None
         self.reading_valid = False
-        self.reading_assumption = "STARTUP"
+        self.reading_assumption = "STARTUP_ASSUMED_FAR"
         self.reason = "STARTUP"
         self.last_sample_ms = None
-        self.last_good_ms = None
-        self.clear_reads = 0
+        self.clear_reads = CLEAR_SAMPLES
+        self.near_reads = 0
         self.event_id = None
         self.sequence = 0
         self.last_tx_ms = None
@@ -67,9 +67,7 @@ class ObstacleController:
         return water is not None and water.blocked()
 
     def blocked(self):
-        return (self.mode != self.CLEAR or self.distance_cm is None or
-                self.distance_cm < STOP_CM or self.last_good_ms is None or
-                ticks_diff(ticks_ms(), self.last_good_ms) > STALE_MS)
+        return self.mode != self.CLEAR
 
     def _send(self, radio, text):
         if self.peer is not None:
@@ -122,13 +120,9 @@ class ObstacleController:
         if self.peer is not None and peer != self.peer:
             return True
         if text == "OBSTACLE_CLEAR":
-            confirmed_near = (
-                self.distance_cm is not None and self.distance_cm < STOP_CM
-            ) or (
-                not self.reading_valid and
-                self.last_valid_distance_cm is not None and
-                self.last_valid_distance_cm < STOP_CM
-            )
+            confirmed_near = (self.mode == self.BLOCKED and
+                              self.reason == "TOO_CLOSE" and
+                              self.near_reads >= NEAR_CONFIRM_SAMPLES)
             if confirmed_near:
                 distance = 0.0 if self.distance_cm is None else self.distance_cm
                 self._send(radio, "OBSTACLE_ERROR|%s|CONFIRMED_NEAR|%.1f" % (
@@ -139,14 +133,14 @@ class ObstacleController:
                 self.clear_reads = CLEAR_SAMPLES
                 self.event_id = None
                 self.reason = "OPERATOR_SET_CLEAR"
-                self.last_good_ms = ticks_ms()
                 self._send(radio, "OBSTACLE_CLEAR_ACK|%s|CLEAR" % cleared_event)
             return True
         if text == "OBSTACLE_QUERY":
             cm = "INVALID" if self.distance_cm is None else "%.1f" % self.distance_cm
-            self._send(radio, "OBSTACLE_STATUS|%s|%s|%s|%d|%s|%s" % (
+            self._send(radio, "OBSTACLE_STATUS|%s|%s|%s|%d|%s|%s|%d" % (
                 self.event_id or "NONE", self.mode, cm,
-                self.clear_reads, self.reason, self.reading_assumption))
+                self.clear_reads, self.reason, self.reading_assumption,
+                self.near_reads))
         else:
             self._send(radio, "OBSTACLE_ERROR|%s|UNSUPPORTED_COMMAND" % (
                 self.event_id or "NONE"))
@@ -163,35 +157,35 @@ class ObstacleController:
             self.measured_cm = measured_cm
             self.reading_valid = measured_cm is not None
             if measured_cm is None:
-                if (self.last_valid_distance_cm is not None and
-                        self.last_valid_distance_cm < STOP_CM):
-                    # Keep a recently confirmed very-close obstacle latched
-                    # through echo dropouts until a valid measurement returns.
-                    d = 19.9
-                    self.reading_assumption = "INVALID_AFTER_NEAR"
-                else:
-                    # Per the requested policy, an invalid echo alone is not
-                    # evidence of a nearby obstacle; treat it as clear.
-                    d = CLEAR_CM
-                    self.reading_assumption = "INVALID_ASSUMED_FAR"
-                    self.last_good_ms = now
+                # Invalid echoes always count as far and break a consecutive
+                # near-reading run, as requested.
+                d = CLEAR_CM
+                self.reading_assumption = "INVALID_ASSUMED_FAR"
+                self.near_reads = 0
             else:
                 d = measured_cm
                 self.distance_cm = measured_cm
-                self.last_valid_distance_cm = measured_cm
                 self.reading_assumption = "VALID"
+                if d < STOP_CM:
+                    self.near_reads += 1
+                    self.clear_reads = 0
+                    if self.near_reads >= NEAR_CONFIRM_SAMPLES:
+                        if self.mode != self.BLOCKED or self.event_id is None:
+                            self._stop("TOO_CLOSE")
+                        else:
+                            self.c["stop_motors"]()
+                    elif self.mode == self.BLOCKED:
+                        self.c["stop_motors"]()
+                else:
+                    self.near_reads = 0
+                    if self.mode == self.BLOCKED:
+                        self.clear_reads += 1
+                        if self.clear_reads >= CLEAR_SAMPLES:
+                            self._resume(radio)
             if measured_cm is None:
                 self.distance_cm = d
-            if d is None or d < STOP_CM:
-                if self.mode != self.BLOCKED or self.event_id is None:
-                    self._stop("NO_ECHO" if d is None else "TOO_CLOSE")
-                else:
-                    self.c["stop_motors"]()
-                    self.clear_reads = 0
-            else:
-                self.last_good_ms = now
                 if self.mode == self.BLOCKED:
-                    self.clear_reads = self.clear_reads + 1 if d >= CLEAR_CM else 0
+                    self.clear_reads += 1
                     if self.clear_reads >= CLEAR_SAMPLES:
                         self._resume(radio)
         if (self.peer is not None and
@@ -200,9 +194,9 @@ class ObstacleController:
             self.last_telemetry_ms = now
             raw = "INVALID" if self.measured_cm is None else "%.1f" % self.measured_cm
             interpreted = "%.1f" % self.distance_cm if self.distance_cm is not None else "INVALID"
-            self._send(radio, "OBSTACLE_READING|%s|%s|%s|%s|%d" % (
+            self._send(radio, "OBSTACLE_READING|%s|%s|%s|%s|%d|%d" % (
                 raw, self.mode, interpreted, self.reading_assumption,
-                self.clear_reads))
+                self.clear_reads, self.near_reads))
         if self.mode == self.BLOCKED and self.event_id is not None:
             if self.last_tx_ms is None or ticks_diff(now, self.last_tx_ms) >= ALERT_REPEAT_MS:
                 mission = self.c.get("active_tile_mission")

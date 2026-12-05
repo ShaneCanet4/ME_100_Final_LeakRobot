@@ -620,9 +620,10 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
             distance = ("INVALID" if obstacle.distance_cm is None
                         else "%.1f" % obstacle.distance_cm)
             send_reply(radio, sender_mac,
-                       "OBSTACLE_ERROR|%s|MOTION_BLOCKED|%s|%s|%d|%s" % (
+                       "OBSTACLE_ERROR|%s|MOTION_BLOCKED|%s|%s|%d|%s|%d" % (
                            obstacle.event_id or "NONE", obstacle.mode,
-                           distance, obstacle.clear_reads, obstacle.reason))
+                           distance, obstacle.clear_reads, obstacle.reason,
+                           obstacle.near_reads))
             return last_done
         if handle_water_command(radio, sender_mac, text):
             return last_done
