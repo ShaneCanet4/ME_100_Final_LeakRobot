@@ -134,12 +134,13 @@ class ObstacleController:
                 self._send(radio, "OBSTACLE_ERROR|%s|CONFIRMED_NEAR|%.1f" % (
                     self.event_id or "NONE", distance))
             else:
+                cleared_event = self.event_id or "NONE"
                 self.mode = self.CLEAR
                 self.clear_reads = CLEAR_SAMPLES
                 self.event_id = None
                 self.reason = "OPERATOR_SET_CLEAR"
                 self.last_good_ms = ticks_ms()
-                self._send(radio, "OBSTACLE_CLEAR_ACK|CLEAR")
+                self._send(radio, "OBSTACLE_CLEAR_ACK|%s|CLEAR" % cleared_event)
             return True
         if text == "OBSTACLE_QUERY":
             cm = "INVALID" if self.distance_cm is None else "%.1f" % self.distance_cm

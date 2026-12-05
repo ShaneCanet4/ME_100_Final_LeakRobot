@@ -115,6 +115,8 @@ planned_route = []                 # Full route.py result, including current/tar
 active_pattern = "Zigzag"          # Pattern assigned to the current square.
 completed_path_records = []        # Previous finished patterns for saving/export.
 spill_points = []                   # Exact spill coordinates: tile plus local x/y.
+obstacle_alert_tiles = {}           # Active robot obstacle event IDs by map tile.
+water_alert_tiles = {}              # Active robot water event IDs by map tile.
 spill_mode = False                  # When True, clicks place spills in two steps.
 spill_selection_cell = None          # Tile chosen before selecting its small patch.
 detected_spill_indices = set()       # Do not repeatedly stop for one detected patch.
@@ -302,7 +304,8 @@ status_text = tk.StringVar(value="Starting search…")
 ttk.Label(window, textvariable=status_text, padding=8).grid(row=2, column=0, sticky="w")
 ttk.Label(
     window,
-    text=("Dark gray = rack rows; 2 ft aisles and 1 ft perimeter are clear. "
+    text=("Dark gray = rack rows; red = physical obstacle stop; blue = water alert. "
+          "2 ft aisles and 1 ft perimeter are clear. "
           "Robot body = 7×5 in; arrow follows its 5 in width. "
           "Blue arrows in zoom = search path; orange = next route/waypoint."),
     wraplength=MAP_WIDTH + LOCAL_PIXELS + 30,
@@ -682,6 +685,30 @@ def draw_map(target_canvas, show_robot):
         # Same rectangle method for an obstacle cell, but with dark gray fill.
         target_canvas.create_rectangle(
             x, y, x + CELL_PIXELS, y + CELL_PIXELS, fill="#525a63", outline=""
+        )
+
+    # Physical safety alerts are separate from rack obstacles and simulated spills.
+    for row, column in set(obstacle_alert_tiles) | set(water_alert_tiles):
+        x, y = column * CELL_PIXELS, row * CELL_PIXELS
+        has_obstacle = (row, column) in obstacle_alert_tiles
+        has_water = (row, column) in water_alert_tiles
+        if has_obstacle and has_water:
+            target_canvas.create_rectangle(
+                x, y, x + CELL_PIXELS / 2, y + CELL_PIXELS,
+                fill="#e45b5b", outline="",
+            )
+            target_canvas.create_rectangle(
+                x + CELL_PIXELS / 2, y, x + CELL_PIXELS, y + CELL_PIXELS,
+                fill="#4c9be8", outline="",
+            )
+        else:
+            target_canvas.create_rectangle(
+                x, y, x + CELL_PIXELS, y + CELL_PIXELS,
+                fill="#e45b5b" if has_obstacle else "#4c9be8", outline="",
+            )
+        target_canvas.create_rectangle(
+            x + 1, y + 1, x + CELL_PIXELS - 1, y + CELL_PIXELS - 1,
+            outline="#a32626" if has_obstacle else "#155b9a", width=2,
         )
 
     # A tile may contain several spill patches. The map is too zoomed out to
@@ -2233,6 +2260,27 @@ def schedule_local_mode_off_timeout():
     window.after(3000, local_mode_off_timeout)
 
 
+def sensor_event_map_cell(mission_id):
+    """Choose the best available grid tile for a robot sensor event."""
+    if mission_id != "NONE" and mission_id == hardware_mission_id and grid.target_cell:
+        return grid.target_cell
+    row = int(robot_row)
+    column = int(robot_column)
+    if 0 <= row < ROWS and 0 <= column < COLUMNS:
+        return row, column
+    return None
+
+
+def clear_sensor_event(event_id):
+    """Remove a cleared hardware alert from both map overlays."""
+    if not event_id or event_id == "NONE":
+        return
+    for alert_map in (obstacle_alert_tiles, water_alert_tiles):
+        for cell, active_id in list(alert_map.items()):
+            if active_id == event_id:
+                del alert_map[cell]
+
+
 def handle_robot_radio_event(line):
     """Process a robot reply relayed by the main-control ESP32."""
     global hardware_path_index, robot_row, robot_column, robot_heading
@@ -2248,10 +2296,47 @@ def handle_robot_radio_event(line):
     robot_fields = fields[2].split("|")
     kind = robot_fields[0]
 
+    if kind == "LEAK_ALERT" and len(robot_fields) >= 2:
+        event_id = robot_fields[1]
+        mission_id = robot_fields[2] if len(robot_fields) >= 3 else "NONE"
+        cell = sensor_event_map_cell(mission_id)
+        if cell is not None:
+            water_alert_tiles[cell] = event_id
+            redraw()
+        append_serial_log("Robot water alert: " + "|".join(robot_fields[1:]))
+        status_text.set("Water sensor alert: tile %d, %d" % cell if cell else
+                        "Water sensor alert received; robot tile is unknown")
+        return
+
+    if kind == "LEAK_CLEARED" and len(robot_fields) >= 2:
+        event_id = robot_fields[1]
+        clear_sensor_event(event_id)
+        send_esp32_line("LEAK_CLEARED_ACK|" + event_id)
+        redraw()
+        append_serial_log("Robot water alert cleared: " + event_id)
+        return
+
+    if kind == "LEAK_RESET_ACK" and len(robot_fields) >= 2:
+        clear_sensor_event(robot_fields[1])
+        redraw()
+        append_serial_log("Robot water alert reset: " + "|".join(robot_fields[1:]))
+        return
+
     if kind in ("OBSTACLE_STATUS", "OBSTACLE_ERROR", "OBSTACLE_STOP",
                 "OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK", "OBSTACLE_READING"):
         detail = "|".join(robot_fields[1:])
         append_serial_log("Robot obstacle safety: " + detail)
+        if kind == "OBSTACLE_STOP" and len(robot_fields) >= 2:
+            mission_id = robot_fields[2] if len(robot_fields) >= 3 else "NONE"
+            cell = sensor_event_map_cell(mission_id)
+            if cell is not None:
+                obstacle_alert_tiles[cell] = robot_fields[1]
+                redraw()
+            status_text.set("Obstacle detected: tile %d, %d" % cell if cell else
+                            "Obstacle detected; robot tile is unknown")
+        elif kind in ("OBSTACLE_RESUMED", "OBSTACLE_CLEAR_ACK") and len(robot_fields) >= 2:
+            clear_sensor_event(robot_fields[1])
+            redraw()
         if hardware_setup_status is not None:
             if kind == "OBSTACLE_READING" and len(robot_fields) >= 6:
                 hardware_setup_status.set(
