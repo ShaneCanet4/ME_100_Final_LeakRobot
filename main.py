@@ -326,14 +326,14 @@ local_canvas.bind(
 
 # StringVar holds text that Tkinter widgets can observe. When its value changes,
 # the Label connected with textvariable below displays the new text automatically.
-status_text = tk.StringVar(value="Starting searchâ€¦")
+status_text = tk.StringVar(value="Starting search…")
 # Label(textvariable=...) displays the live StringVar; padding adds space around it.
 ttk.Label(window, textvariable=status_text, padding=8).grid(row=2, column=0, sticky="w")
 ttk.Label(
     window,
     text=("Dark gray = rack rows; red = physical obstacle stop; blue = water alert. "
           "2 ft aisles and 1 ft perimeter are clear. "
-          "Robot body = 7Ã—5 in; arrow follows its 5 in width. "
+          "Robot body = 7×5 in; arrow follows its 5 in width. "
           "Blue arrows in zoom = search path; orange = next route/waypoint."),
     wraplength=MAP_WIDTH + LOCAL_PIXELS + 30,
     padding=(8, 0, 8, 8),
@@ -492,7 +492,7 @@ def update_command_readout():
         return
     destination = current_destination()
     if destination is None:
-        command_text.set("Preparing the next waypointâ€¦")
+        command_text.set("Preparing the next waypoint…")
         movement_vector_text.set("Upcoming movement-command vector: []")
         return
 
@@ -514,7 +514,7 @@ def update_command_readout():
         if abs(turn) > math.radians(3):
             turn_word = "right" if turn > 0 else "left"
             command_text.set(
-                f"Next: pivot {turn_word} {abs(math.degrees(turn)):.0f}Â° in place, "
+                f"Next: pivot {turn_word} {abs(math.degrees(turn)):.0f}° in place, "
                 f"then drive forward {distance:.2f} ft toward {desired_direction} ({description})."
             )
         else:
@@ -547,10 +547,10 @@ def update_command_readout():
                 pivot_text = "KEEP HEADING"
             else:
                 side = "RIGHT" if pivot > 0 else "LEFT"
-                pivot_text = f"PIVOT {side} {abs(pivot):.0f}Â°"
+                pivot_text = f"PIVOT {side} {abs(pivot):.0f}°"
             display_items.append(
                 f"{{{pivot_text}; DRIVE to x={item['target_x_ft']:.2f}, "
-                f"y={item['target_y_ft']:.2f} ft; heading={item['global_heading_degrees']:.0f}Â°}}"
+                f"y={item['target_y_ft']:.2f} ft; heading={item['global_heading_degrees']:.0f}°}}"
             )
         remaining_count = len(movement_command_vector) - display_limit
         if remaining_count > 0:
@@ -566,7 +566,7 @@ def motion_commands_from_pose(start_x, start_y, start_heading, waypoints):
     """Make one pivot-and-forward command record for each destination point.
 
     x/y are in feet from the map's upper-left corner. The global angle frame is
-    the same as the drawing: 0Â° east, 90Â° south, 180Â° west, 270Â° north. A
+    the same as the drawing: 0° east, 90° south, 180° west, 270° north. A
     positive pivot angle means clockwise/right on this screen; negative means
     counterclockwise/left. Each record is a vector entry the robot could later
     receive: pivot to a global heading, then drive forward to global x/y.
@@ -579,7 +579,7 @@ def motion_commands_from_pose(start_x, start_y, start_heading, waypoints):
         if distance < 1e-6:
             continue  # Already at this waypoint; no pivot or drive is needed.
         target_heading = math.atan2(dy, dx)
-        # Wrap the angle to the shortest signed pivot in [-180Â°, 180Â°].
+        # Wrap the angle to the shortest signed pivot in [-180°, 180°].
         pivot = (target_heading - heading + math.pi) % (2 * math.pi) - math.pi
         commands.append({
             "pivot_angle_degrees": round(math.degrees(pivot), 2),
@@ -1011,7 +1011,7 @@ def redraw():
         )
     else:
         pattern_info_text.set(
-            "Circle spiral | Robot: 7Ã—5 in, arrow along width (body shown in red)"
+            "Circle spiral | Robot: 7×5 in, arrow along width (body shown in red)"
         )
     route_status.set(
         f"Completed: {len(grid.searched)} / {ROWS * COLUMNS - len(grid.obstacles)} "
@@ -1437,7 +1437,7 @@ def refresh_serial_ports():
     """Refresh the COM-port menu from ports currently detected by Windows."""
     global serial_port_map, last_serial_port_signature
     previous_choice = serial_port_choice.get()
-    previous_device = serial_port_map.get(previous_choice, previous_choice.split(" â€”", 1)[0])
+    previous_device = serial_port_map.get(previous_choice, previous_choice.split(" —", 1)[0])
     try:
         ports = available_ports()
     except Exception as error:
@@ -1459,7 +1459,7 @@ def refresh_serial_ports():
     serial_port_map = {}
     for port_info in ports:
         description = (getattr(port_info, "description", None) or "USB serial device").strip()
-        label = "%s â€” %s" % (port_info.device, description)
+        label = "%s — %s" % (port_info.device, description)
         choices.append(label)
         serial_port_map[label] = port_info.device
 
@@ -1730,7 +1730,7 @@ def open_hardware_setup():
     )
     hardware_setup_pulse_button.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 8))
     hardware_setup_pivot_button = ttk.Button(
-        calibration_frame, text="Run 90Â° pivot timing pulse",
+        calibration_frame, text="Run 90° pivot timing pulse",
         command=lambda: run_timing_calibration("pivot"),
     )
     hardware_setup_pivot_button.grid(row=1, column=2, columnspan=3, sticky="w", pady=(6, 8))
@@ -1739,7 +1739,7 @@ def open_hardware_setup():
     hardware_setup_drive_ms_var = tk.StringVar(value=str(manual_timing_settings["drive_ms"]))
     ttk.Entry(calibration_frame, textvariable=hardware_setup_drive_ms_var, width=10).grid(
         row=2, column=1, padx=(6, 18), sticky="w")
-    ttk.Label(calibration_frame, text="Pivot runtime for 90Â° (ms):").grid(
+    ttk.Label(calibration_frame, text="Pivot runtime for 90° (ms):").grid(
         row=2, column=2, sticky="w")
     hardware_setup_pivot_ms_var = tk.StringVar(value=str(manual_timing_settings["pivot_ms"]))
     ttk.Entry(calibration_frame, textvariable=hardware_setup_pivot_ms_var, width=10).grid(
@@ -1759,7 +1759,7 @@ def open_hardware_setup():
     hardware_setup_left_pwm_var.trace_add("write", on_manual_timing_edited)
     hardware_setup_right_pwm_var.trace_add("write", on_manual_timing_edited)
     hardware_setup_apply_button = ttk.Button(
-        calibration_frame, text="Apply 1-ft / 90Â° timing settings",
+        calibration_frame, text="Apply 1-ft / 90° timing settings",
         command=apply_drive_calibration,
     )
     hardware_setup_apply_button.grid(row=4, column=0, columnspan=5, sticky="w", pady=(8, 0))
@@ -1842,7 +1842,7 @@ def apply_hardware_pid_settings():
         if not all(math.isfinite(value) for value in (kp, ki, kd)):
             raise ValueError("PID gains must be finite numbers.")
         if not (0 <= kp <= 0.1 and 0 <= ki <= 0.01 and 0 <= kd <= 0.1):
-            raise ValueError("Use Kp/Kd 0â€“0.1 and Ki 0â€“0.01.")
+            raise ValueError("Use Kp/Kd 0–0.1 and Ki 0–0.01.")
         if gyro_sign not in (-1, 1):
             raise ValueError("Gyro X sign must be -1 or 1.")
     except (TypeError, ValueError) as error:
@@ -2199,7 +2199,7 @@ def toggle_serial_connection():
         return
 
     port_choice = serial_port_choice.get().strip()
-    port = serial_port_map.get(port_choice, port_choice.split(" â€”", 1)[0])
+    port = serial_port_map.get(port_choice, port_choice.split(" —", 1)[0])
     if not port:
         refresh_serial_ports()
         serial_status_text.set("Select the ESP32 COM port first")
@@ -2210,7 +2210,7 @@ def toggle_serial_connection():
         hardware_radio_ready = False
         hardware_setup_radio_verified = False
         serial_connect_button.configure(text="Disconnect")
-        serial_status_text.set("Connected to %s; waiting for boardâ€¦" % port)
+        serial_status_text.set("Connected to %s; waiting for board…" % port)
         if hardware_setup_status is not None:
             hardware_setup_status.set("USB port opened; waiting for the matching PONG token.")
         append_serial_log("Opening %s" % port)
@@ -2233,7 +2233,7 @@ def send_connection_ping():
     pending_ping_tokens.add(token)
     message = make_ping_message(token)
     if send_esp32_line(message):
-        serial_status_text.set("Connected; checking USB communicationâ€¦")
+        serial_status_text.set("Connected; checking USB communication…")
 
         def usb_ping_timeout():
             if token in pending_ping_tokens:
@@ -2306,7 +2306,7 @@ def start_selected_mode():
     paused = True
     hardware_radio_ready = False
     pause_button.configure(text="Robot controlled", state="disabled")
-    run_mode_button.configure(text="Checking linksâ€¦", state="disabled")
+    run_mode_button.configure(text="Checking links…", state="disabled")
     if esp32_link is None:
         hardware_preflight_stage = "usb"
         run_mode_button.configure(text="Start", state="normal")
@@ -2316,7 +2316,7 @@ def start_selected_mode():
         return
     if not usb_link_ready:
         hardware_preflight_stage = "usb"
-        run_mode_button.configure(text="Waiting for USB PONGâ€¦", state="normal")
+        run_mode_button.configure(text="Waiting for USB PONG…", state="normal")
         serial_status_text.set("Robot mode selected. Waiting for matching USB PING/PONG.")
         if not pending_ping_tokens:
             send_connection_ping()
@@ -2360,7 +2360,7 @@ def request_robot_path_preflight():
         hardware_preflight_stage = None
         run_mode_button.configure(text="Start robot mode", state="normal")
         return
-    run_mode_button.configure(text="Checking robot radioâ€¦", state="disabled")
+    run_mode_button.configure(text="Checking robot radio…", state="disabled")
     serial_status_text.set("USB link passed; waiting for the robot ESP32 radio reply.")
 
     def radio_preflight_timeout():
@@ -2389,7 +2389,7 @@ def request_local_control_mode():
         hardware_preflight_stage = None
         run_mode_button.configure(text="Retry local test", state="normal")
         return
-    run_mode_button.configure(text="Loading local motor driverâ€¦", state="disabled")
+    run_mode_button.configure(text="Loading local motor driver…", state="disabled")
     serial_status_text.set("Waiting for the control board to confirm LOCAL PATH TEST mode.")
 
     def local_mode_timeout():
@@ -2942,7 +2942,7 @@ def handle_robot_radio_event(line):
                         pose_matches = False
                 hardware_radio_ready = path_status == "PATH_READY" and pose_matches
                 if hardware_radio_ready:
-                    run_mode_button.configure(text="Robot connected; starting tileâ€¦", state="disabled")
+                    run_mode_button.configure(text="Robot connected; starting tile…", state="disabled")
                     serial_status_text.set(message + " Starting the first tile mission.")
                     start_hardware_path()
                 elif path_status == "PATH_READY" and not pose_matches:
@@ -3168,7 +3168,7 @@ def start_hardware_path():
         text="STOP local test" if is_local_test else "STOP robot path", state="normal"
     )
     run_mode_button.configure(
-        text="Pulsing test motorsâ€¦" if is_local_test else "Robot executing",
+        text="Pulsing test motors…" if is_local_test else "Robot executing",
         state="disabled",
     )
     redraw()
@@ -3634,7 +3634,7 @@ def open_robot_control():
     test_frame.grid(row=5, column=0, padx=10, pady=4, sticky="ew")
     ttk.Label(
         test_frame,
-        text="PING/PONG verifies the computer â†” main-control ESP32 USB link.",
+        text="PING/PONG verifies the computer ↔ main-control ESP32 USB link.",
     ).grid(row=0, column=0, sticky="w")
 
     def send_usb_ping():
@@ -3645,7 +3645,7 @@ def open_robot_control():
             pending_ping_tokens.add(token)
             message = make_ping_message(token)
             if send_esp32_line(message):
-                serial_status_text.set("PING sent; waiting for PONGâ€¦")
+                serial_status_text.set("PING sent; waiting for PONG…")
         except Exception as error:
             messagebox.showerror("Communication test", str(error), parent=control_window)
 
@@ -3707,9 +3707,9 @@ def choose_startup_mode():
               wraplength=360).grid(row=1, column=0, sticky="w", pady=(0, 10))
     selection = tk.StringVar(value="")
     choices = (
-        ("Simulation", "Simulation â€” move the robot on the computer only"),
-        ("Robot hardware (ESP-NOW)", "Robot hardware â€” connect both ESP32 boards"),
-        ("Control-board test (local)", "Control-board test â€” use the USB board's motor outputs"),
+        ("Simulation", "Simulation — move the robot on the computer only"),
+        ("Robot hardware (ESP-NOW)", "Robot hardware — connect both ESP32 boards"),
+        ("Control-board test (local)", "Control-board test — use the USB board's motor outputs"),
     )
     for row, (value, label) in enumerate(choices, start=2):
         ttk.Radiobutton(body, text=label, variable=selection, value=value).grid(
