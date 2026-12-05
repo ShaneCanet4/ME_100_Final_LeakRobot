@@ -243,6 +243,7 @@ local_setup_status = tk.StringVar(value="Connect the control board to continue."
 local_setup_start_button = None
 local_setup_port_menu = None
 hardware_setup_window = None
+hardware_setup_canvas = None
 hardware_setup_port_menu = None
 hardware_setup_status = None
 hardware_water_sensor_status = None
@@ -1574,6 +1575,7 @@ def on_run_mode_selected():
 def open_hardware_setup():
     """Guide the operator through USB/radio checks and optional calibration."""
     global hardware_setup_window, hardware_setup_port_menu, hardware_setup_status
+    global hardware_setup_canvas
     global hardware_water_sensor_status, hardware_obstacle_sensor_status
     global hardware_imu_sensor_status, hardware_imu_stream_button
     global hardware_calibration_frame, hardware_calibration_visible_var
@@ -1599,11 +1601,50 @@ def open_hardware_setup():
 
     hardware_setup_window = tk.Toplevel(window)
     hardware_setup_window.title("Connect and calibrate robot")
-    hardware_setup_window.resizable(False, False)
+    hardware_setup_window.resizable(True, True)
     hardware_setup_window.transient(window)
     hardware_setup_window.protocol("WM_DELETE_WINDOW", close_hardware_setup)
-    body = ttk.Frame(hardware_setup_window, padding=16)
-    body.grid(sticky="nsew")
+    screen_width = hardware_setup_window.winfo_screenwidth()
+    screen_height = hardware_setup_window.winfo_screenheight()
+    setup_width = min(820, max(620, screen_width - 60))
+    setup_height = min(740, max(420, screen_height - 100))
+    hardware_setup_window.geometry("%dx%d" % (setup_width, setup_height))
+    scroll_frame = ttk.Frame(hardware_setup_window)
+    scroll_frame.grid(row=0, column=0, sticky="nsew")
+    scroll_frame.rowconfigure(0, weight=1)
+    scroll_frame.columnconfigure(0, weight=1)
+    hardware_setup_canvas = tk.Canvas(
+        scroll_frame, width=setup_width - 24, height=setup_height - 24,
+        highlightthickness=0,
+    )
+    hardware_setup_canvas.grid(row=0, column=0, sticky="nsew")
+    setup_scrollbar = ttk.Scrollbar(
+        scroll_frame, orient="vertical", command=hardware_setup_canvas.yview)
+    setup_scrollbar.grid(row=0, column=1, sticky="ns")
+    hardware_setup_canvas.configure(yscrollcommand=setup_scrollbar.set)
+    body = ttk.Frame(hardware_setup_canvas, padding=16)
+    body_canvas_item = hardware_setup_canvas.create_window(
+        (0, 0), window=body, anchor="nw")
+    body.bind("<Configure>", lambda _event: hardware_setup_canvas.configure(
+        scrollregion=hardware_setup_canvas.bbox("all")))
+    hardware_setup_canvas.bind("<Configure>", lambda event: hardware_setup_canvas.itemconfigure(
+        body_canvas_item, width=event.width))
+    hardware_setup_window.rowconfigure(0, weight=1)
+    hardware_setup_window.columnconfigure(0, weight=1)
+
+    def scroll_hardware_setup(event):
+        if hardware_setup_window.winfo_viewable() and str(event.widget).startswith(
+                str(hardware_setup_window)):
+            if getattr(event, "num", None) == 4:
+                hardware_setup_canvas.yview_scroll(-1, "units")
+            elif getattr(event, "num", None) == 5:
+                hardware_setup_canvas.yview_scroll(1, "units")
+            elif getattr(event, "delta", 0):
+                hardware_setup_canvas.yview_scroll(
+                    -int(event.delta / 120), "units")
+    hardware_setup_window.bind_all("<MouseWheel>", scroll_hardware_setup, add="+")
+    hardware_setup_window.bind_all("<Button-4>", scroll_hardware_setup, add="+")
+    hardware_setup_window.bind_all("<Button-5>", scroll_hardware_setup, add="+")
     ttk.Label(body, text="Robot hardware setup",
               font=("TkDefaultFont", 12, "bold")).grid(
                   row=0, column=0, columnspan=4, sticky="w")
