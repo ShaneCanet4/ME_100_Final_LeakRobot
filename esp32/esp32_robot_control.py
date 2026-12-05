@@ -629,6 +629,10 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
             return last_done
         if text.startswith("RADIO_PING|"):
             token = text.split("|", 1)[1]
+            # Refresh the sonar state immediately before reporting readiness.
+            # Otherwise a delayed loop can make blocked() report stale even
+            # while the periodic telemetry is showing a clear sensor.
+            obstacle.service(radio)
             issue = path_calibration_error()
             if issue is not None:
                 path_status = "PATH_NOT_CONFIGURED"

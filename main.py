@@ -254,6 +254,7 @@ hardware_setup_stage = "closed"
 hardware_setup_radio_verified = False
 hardware_setup_radio_token = None
 hardware_setup_radio_purpose = None
+hardware_setup_clear_recheck_sent = False
 hardware_calibration_token = None
 hardware_calibration_config_token = None
 hardware_calibration_elapsed_ms = None
@@ -1688,12 +1689,14 @@ def update_hardware_setup_controls():
 def request_hardware_setup_radio(purpose="connect"):
     """Verify the USB-to-bridge and bridge-to-robot communication path."""
     global next_robot_ping_id, hardware_setup_radio_token, hardware_setup_radio_purpose
-    global hardware_setup_stage
+    global hardware_setup_stage, hardware_setup_clear_recheck_sent
     if esp32_link is None or not usb_link_ready:
         hardware_setup_status.set("USB identification must pass before checking robot radio.")
         return
     token = "SETUP%04d" % next_robot_ping_id
     next_robot_ping_id += 1
+    if purpose != "safety_recheck":
+        hardware_setup_clear_recheck_sent = False
     hardware_setup_radio_token = token
     hardware_setup_radio_purpose = purpose
     hardware_setup_stage = "checking_radio"
@@ -2271,6 +2274,17 @@ def sensor_event_map_cell(mission_id):
     return None
 
 
+def maybe_recheck_robot_after_clear():
+    """Send one radio readiness check per obstacle-clear transition."""
+    global hardware_setup_clear_recheck_sent
+    if hardware_setup_stage != "radio_error" or hardware_setup_radio_token is not None:
+        return
+    if hardware_setup_clear_recheck_sent:
+        return
+    hardware_setup_clear_recheck_sent = True
+    request_hardware_setup_radio("safety_recheck")
+
+
 def clear_sensor_event(event_id):
     """Remove a cleared hardware alert from both map overlays."""
     if not event_id or event_id == "NONE":
@@ -2288,6 +2302,7 @@ def handle_robot_radio_event(line):
     global hardware_radio_ready, hardware_preflight_stage, hardware_preflight_token
     global hardware_waiting_sequence, hardware_waiting_ready, hardware_waiting_tile_done
     global hardware_setup_radio_token, hardware_setup_radio_verified, hardware_setup_stage
+    global hardware_setup_clear_recheck_sent
     global hardware_calibration_elapsed_ms, hardware_calibration_token
     global hardware_calibration_config_token
     fields = line.split("|", 2)
@@ -2327,6 +2342,7 @@ def handle_robot_radio_event(line):
         detail = "|".join(robot_fields[1:])
         append_serial_log("Robot obstacle safety: " + detail)
         if kind == "OBSTACLE_STOP" and len(robot_fields) >= 2:
+            hardware_setup_clear_recheck_sent = False
             mission_id = robot_fields[2] if len(robot_fields) >= 3 else "NONE"
             cell = sensor_event_map_cell(mission_id)
             if cell is not None:
@@ -2343,10 +2359,10 @@ def handle_robot_radio_event(line):
                     "Obstacle live: raw %s cm, mode %s, interpreted %s cm, %s, clear reads %s." % (
                         robot_fields[1], robot_fields[2], robot_fields[3],
                         robot_fields[4], robot_fields[5]))
-                if (robot_fields[2] == "CLEAR"
-                        and hardware_setup_stage == "radio_error"
-                        and hardware_setup_radio_token is None):
-                    request_hardware_setup_radio("safety_recheck")
+                if robot_fields[2] == "CLEAR":
+                    maybe_recheck_robot_after_clear()
+                else:
+                    hardware_setup_clear_recheck_sent = False
             elif kind == "OBSTACLE_STATUS" and len(robot_fields) >= 4:
                 assumption = robot_fields[6] if len(robot_fields) > 6 else "UNKNOWN"
                 hardware_setup_status.set(
@@ -2355,15 +2371,14 @@ def handle_robot_radio_event(line):
                         robot_fields[2], robot_fields[3],
                         robot_fields[4] if len(robot_fields) > 4 else "?",
                         assumption))
-                if (robot_fields[2] == "CLEAR"
-                        and hardware_setup_stage == "radio_error"
-                        and hardware_setup_radio_token is None):
-                    request_hardware_setup_radio("safety_recheck")
+                if robot_fields[2] == "CLEAR":
+                    maybe_recheck_robot_after_clear()
+                else:
+                    hardware_setup_clear_recheck_sent = False
             elif kind == "OBSTACLE_CLEAR_ACK":
                 hardware_setup_status.set(
                     "Obstacle state manually set to CLEAR. A valid reading below 10 cm will block motion again.")
-                if hardware_setup_stage == "radio_error" and hardware_setup_radio_token is None:
-                    request_hardware_setup_radio("safety_recheck")
+                maybe_recheck_robot_after_clear()
             elif kind == "OBSTACLE_ERROR" and len(robot_fields) >= 3:
                 hardware_setup_status.set(
                     "Obstacle safety is blocking motion: " + detail.replace("|", ", "))
