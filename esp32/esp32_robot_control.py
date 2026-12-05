@@ -226,6 +226,7 @@ IMU_SCL_GPIO = 41
 IMU_SDA_GPIO = 42
 IMU_POWER_GPIO = 21
 IMU_SAMPLE_MS = 20
+IMU_TELEMETRY_MS = 100
 imu_sensor = None
 imu_i2c = None
 imu_address = None
@@ -233,6 +234,9 @@ imu_accel_g = None
 imu_gyro_dps = None
 imu_sample_ms = None
 imu_last_read_error = None
+imu_streaming = False
+imu_last_telemetry_ms = None
+imu_stream_error_reported = False
 
 try:
     from lsm6dsox import LSM6DSOX
@@ -283,13 +287,30 @@ def read_imu_sample():
         return False
 
 
-def service_imu():
-    """Refresh local IMU data at 50 Hz without transmitting telemetry."""
+def service_imu(radio):
+    """Sample locally at 50 Hz and stream the latest sample at 10 Hz on demand."""
+    global imu_last_telemetry_ms, imu_stream_error_reported
     if imu_sensor is None:
         return
     now = ticks_ms()
     if imu_sample_ms is None or ticks_diff(now, imu_sample_ms) >= IMU_SAMPLE_MS:
         read_imu_sample()
+    now = ticks_ms()
+    if imu_streaming and imu_last_read_error is not None:
+        if not imu_stream_error_reported:
+            send_reply(radio, main_peer_mac, "IMU_ERROR|READ_FAILED")
+            imu_stream_error_reported = True
+        return
+    imu_stream_error_reported = False
+    if (imu_streaming and imu_accel_g is not None and imu_last_read_error is None and
+            (imu_last_telemetry_ms is None or
+             ticks_diff(now, imu_last_telemetry_ms) >= IMU_TELEMETRY_MS)):
+        ax, ay, az = imu_accel_g
+        gx, gy, gz = imu_gyro_dps
+        send_reply(radio, main_peer_mac,
+                   "IMU_STATUS|READY|%02X|%.4f|%.4f|%.4f|%.3f|%.3f|%.3f" % (
+                       imu_address, ax, ay, az, gx, gy, gz))
+        imu_last_telemetry_ms = now
 
 
 def handle_imu_query(radio, peer_mac):
@@ -718,6 +739,7 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
     global robot_pose, robot_pose_valid, active_tile_mission, active_path_job
     global DRIVE_SPEED_MM_S, TURN_RATE_DEG_S, PATH_DUTY_U16, PATH_TRACK_WIDTH_MM
     global water_peer
+    global imu_streaming, imu_last_telemetry_ms, imu_stream_error_reported
     try:
         text = raw_payload.decode().strip()
     except Exception:
@@ -727,6 +749,20 @@ def handle_radio_message(radio, sender_mac, raw_payload, geometry, last_done):
     try:
         if text == "IMU_QUERY":
             handle_imu_query(radio, sender_mac)
+            return last_done
+        if text == "IMU_STREAM|ON":
+            if imu_sensor is None:
+                send_reply(radio, sender_mac, "IMU_ERROR|NOT_INITIALIZED")
+            else:
+                imu_streaming = True
+                imu_last_telemetry_ms = None
+                imu_stream_error_reported = False
+                send_reply(radio, sender_mac, "IMU_STREAMING|ON")
+            return last_done
+        if text == "IMU_STREAM|OFF":
+            imu_streaming = False
+            imu_last_telemetry_ms = None
+            send_reply(radio, sender_mac, "IMU_STREAMING|OFF")
             return last_done
         if obstacle.handle_command(radio, sender_mac, text):
             return last_done
@@ -1026,7 +1062,7 @@ while True:
         try:
             service_water(radio)
             obstacle.service(radio)
-            service_imu()
+            service_imu(radio)
             if obstacle.mode == obstacle.BLOCKED and obstacle.event_id is not None:
                 if obstacle.event_id != displayed_obstacle_event_id:
                     show_status("OBSTACLE DETECTED", "Motors stopped")

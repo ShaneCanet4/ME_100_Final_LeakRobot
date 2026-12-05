@@ -248,6 +248,10 @@ hardware_setup_status = None
 hardware_water_sensor_status = None
 hardware_obstacle_sensor_status = None
 hardware_imu_sensor_status = None
+hardware_imu_stream_button = None
+hardware_imu_streaming = False
+hardware_calibration_frame = None
+hardware_calibration_visible_var = None
 hardware_setup_radio_button = None
 hardware_setup_pulse_button = None
 hardware_setup_apply_button = None
@@ -1553,7 +1557,8 @@ def open_hardware_setup():
     """Guide the operator through USB/radio checks and optional calibration."""
     global hardware_setup_window, hardware_setup_port_menu, hardware_setup_status
     global hardware_water_sensor_status, hardware_obstacle_sensor_status
-    global hardware_imu_sensor_status
+    global hardware_imu_sensor_status, hardware_imu_stream_button
+    global hardware_calibration_frame, hardware_calibration_visible_var
     global hardware_setup_radio_button, hardware_setup_pulse_button
     global hardware_setup_apply_button, hardware_setup_start_button
     global hardware_setup_distance_var, hardware_setup_track_var
@@ -1574,7 +1579,7 @@ def open_hardware_setup():
     hardware_setup_window.title("Connect and calibrate robot")
     hardware_setup_window.resizable(False, False)
     hardware_setup_window.transient(window)
-    hardware_setup_window.protocol("WM_DELETE_WINDOW", hardware_setup_window.withdraw)
+    hardware_setup_window.protocol("WM_DELETE_WINDOW", close_hardware_setup)
     body = ttk.Frame(hardware_setup_window, padding=16)
     body.grid(sticky="nsew")
     ttk.Label(body, text="Robot hardware setup",
@@ -1588,10 +1593,10 @@ def open_hardware_setup():
         "3. The robot starts with the latest measured defaults: "
         "%.3f mm/s, %.3f mm wheel track, and %d/65535 PWM. Recalibrate if the "
         "battery, floor, load, or motor hardware changes.\n"
-        "4. To recalibrate, run the 1.5 second straight pulse, measure front-point "
-        "travel and wheel-center spacing, then restore the robot to the marked start.\n\n"
-        "The calibration pulse moves the real robot. Keep a clear path and physical "
-        "access to motor power. It is not an emergency stop."
+        "4. Saved values work without calibration. Only expand the optional "
+        "calibration section if you want to move the robot and replace them.\n\n"
+        "The optional calibration pulse moves the real robot. Keep a clear path "
+        "and physical access to motor power. It is not an emergency stop."
     ) % (DEFAULT_DRIVE_SPEED_MM_S, DEFAULT_TRACK_WIDTH_MM, DEFAULT_PATH_DUTY_U16)
     ttk.Label(body, text=instructions, wraplength=560, justify="left").grid(
         row=1, column=0, columnspan=4, sticky="w", pady=(8, 12))
@@ -1633,25 +1638,33 @@ def open_hardware_setup():
         value="Ultrasonic GPIO17/18: not checked (echo pulse and measured range).")
     ttk.Label(body, textvariable=hardware_obstacle_sensor_status, wraplength=560,
               justify="left").grid(row=6, column=0, columnspan=4, sticky="w")
-    ttk.Button(body, text="Read IMU signals",
-               command=request_imu_sensor_check).grid(
-                   row=7, column=0, sticky="w", pady=(4, 0))
+    hardware_imu_stream_button = ttk.Button(
+        body, text="Stop IMU stream" if hardware_imu_streaming else "Start IMU stream",
+        command=toggle_imu_stream)
+    hardware_imu_stream_button.grid(row=7, column=0, sticky="w", pady=(4, 0))
     hardware_imu_sensor_status = tk.StringVar(
-        value="LSM6DSO IMU: not checked (accelerometer in g; gyro in degrees/second).")
+        value="LSM6DSO: stream off. +Z is mounted toward vehicle front; verify signs.")
     ttk.Label(body, textvariable=hardware_imu_sensor_status, wraplength=560,
               justify="left").grid(row=8, column=0, columnspan=4, sticky="w")
 
-    calibration_frame = ttk.LabelFrame(
-        body, text="Measure drive speed at the 75% PWM limit", padding=8)
-    calibration_frame.grid(row=9, column=0, columnspan=4, sticky="ew", pady=4)
+    hardware_calibration_visible_var = tk.BooleanVar(value=False)
+    ttk.Checkbutton(
+        body, text="Show optional drive calibration (moves the robot)",
+        variable=hardware_calibration_visible_var,
+        command=toggle_hardware_calibration_visibility,
+    ).grid(row=9, column=0, columnspan=4, sticky="w", pady=(6, 0))
+    hardware_calibration_frame = ttk.LabelFrame(
+        body, text="Optional drive calibration", padding=8)
+    calibration_frame = hardware_calibration_frame
     ttk.Label(
         calibration_frame,
-        text=("One forward pulse on both motors: 49151/65535 duty (75%) for 1500 ms. "
-              "Enter positive travel only if the robot moved forward; fix direction inversion if it moved backward."),
+        text=("The saved speed and track values can be used without this step. "
+              "If recalibration is needed, the pulse drives both motors forward "
+              "at 75% PWM for 1500 ms. Record positive travel only if it moved forward."),
         wraplength=530,
     ).grid(row=0, column=0, columnspan=4, sticky="w")
     hardware_setup_pulse_button = ttk.Button(
-        calibration_frame, text="Run 75% drive calibration pulse",
+        calibration_frame, text="Run optional 75% drive pulse",
         command=run_drive_calibration_pulse,
     )
     hardware_setup_pulse_button.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 8))
@@ -1670,12 +1683,15 @@ def open_hardware_setup():
         command=apply_drive_calibration,
     )
     hardware_setup_apply_button.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
+    hardware_calibration_frame.grid(
+        row=10, column=0, columnspan=4, sticky="ew", pady=4)
+    hardware_calibration_frame.grid_remove()
 
     hardware_setup_start_button = ttk.Button(
         body, text="Start robot search", command=begin_hardware_search)
-    hardware_setup_start_button.grid(row=10, column=3, sticky="e", pady=(10, 0))
+    hardware_setup_start_button.grid(row=11, column=3, sticky="e", pady=(10, 0))
     ttk.Button(body, text="View serial token log", command=open_robot_control).grid(
-        row=10, column=0, sticky="w", pady=(10, 0))
+        row=11, column=0, sticky="w", pady=(10, 0))
     if hardware_setup_stage == "closed":
         hardware_setup_stage = "connect_usb"
     if usb_link_ready and hardware_setup_stage == "connect_usb":
@@ -1710,6 +1726,46 @@ def request_obstacle_sensor_check():
         return
     if not send_esp32_line("OBSTACLE_QUERY") and hardware_obstacle_sensor_status is not None:
         hardware_obstacle_sensor_status.set("Ultrasonic GPIO17/18: query could not be sent.")
+
+
+def toggle_imu_stream():
+    global hardware_imu_streaming
+    if not usb_link_ready:
+        if hardware_imu_sensor_status is not None:
+            hardware_imu_sensor_status.set(
+                "LSM6DSO: connect and identify the control board before streaming.")
+        return
+    command = "IMU_STREAM|OFF" if hardware_imu_streaming else "IMU_STREAM|ON"
+    if not send_esp32_line(command):
+        if hardware_imu_sensor_status is not None:
+            hardware_imu_sensor_status.set("LSM6DSO: stream command could not be sent.")
+        return
+    hardware_imu_streaming = not hardware_imu_streaming
+    if hardware_imu_stream_button is not None:
+        hardware_imu_stream_button.configure(
+            text="Stop IMU stream" if hardware_imu_streaming else "Start IMU stream")
+    if hardware_imu_sensor_status is not None:
+        hardware_imu_sensor_status.set(
+            "LSM6DSO: waiting for stream confirmation..." if hardware_imu_streaming
+            else "LSM6DSO: stopping stream...")
+
+
+def close_hardware_setup():
+    global hardware_imu_streaming
+    if hardware_imu_streaming and usb_link_ready:
+        send_esp32_line("IMU_STREAM|OFF")
+    hardware_imu_streaming = False
+    hardware_setup_window.withdraw()
+
+
+def toggle_hardware_calibration_visibility():
+    if hardware_calibration_frame is None or hardware_calibration_visible_var is None:
+        return
+    if hardware_calibration_visible_var.get():
+        hardware_calibration_frame.grid(
+            row=10, column=0, columnspan=4, sticky="ew", pady=4)
+    else:
+        hardware_calibration_frame.grid_remove()
 
 
 def request_imu_sensor_check():
@@ -2421,6 +2477,7 @@ def handle_robot_radio_event(line):
     global hardware_setup_clear_recheck_sent
     global hardware_calibration_elapsed_ms, hardware_calibration_token
     global hardware_calibration_config_token
+    global hardware_imu_streaming
     fields = line.split("|", 2)
     if len(fields) < 3 or fields[0] != "RX":
         return
@@ -2465,19 +2522,34 @@ def handle_robot_radio_event(line):
 
     if kind == "IMU_STATUS" and len(robot_fields) >= 9:
         message = (
-            "LSM6DSO 0x%s: accel (g) X=%s Y=%s Z=%s; gyro (deg/s) X=%s Y=%s Z=%s." % (
+            "LSM6DSO 0x%s | accel g X=%s Y=%s Z=%s | gyro deg/s X=%s Y=%s Z=%s | +Z faces vehicle front." % (
                 robot_fields[2], robot_fields[3], robot_fields[4],
                 robot_fields[5], robot_fields[6], robot_fields[7],
                 robot_fields[8]))
         if hardware_imu_sensor_status is not None:
             hardware_imu_sensor_status.set(message)
-        append_serial_log("Robot IMU sample: " + "|".join(robot_fields[1:]))
+        return
+
+    if kind == "IMU_STREAMING" and len(robot_fields) >= 2:
+        hardware_imu_streaming = robot_fields[1] == "ON"
+        if hardware_imu_stream_button is not None:
+            hardware_imu_stream_button.configure(
+                text="Stop IMU stream" if hardware_imu_streaming else "Start IMU stream")
+        if hardware_imu_sensor_status is not None:
+            hardware_imu_sensor_status.set(
+                "LSM6DSO: streaming at 10 Hz; accel in g, gyro in degrees/second."
+                if hardware_imu_streaming else "LSM6DSO: stream stopped.")
+        append_serial_log("Robot IMU stream " + robot_fields[1].lower())
         return
 
     if kind == "IMU_ERROR":
         message = "LSM6DSO IMU read failed: " + "|".join(robot_fields[1:])
         if hardware_imu_sensor_status is not None:
             hardware_imu_sensor_status.set(message)
+        if "NOT_INITIALIZED" in message:
+            hardware_imu_streaming = False
+            if hardware_imu_stream_button is not None:
+                hardware_imu_stream_button.configure(text="Start IMU stream")
         append_serial_log("Robot IMU error: " + "|".join(robot_fields[1:]))
         return
 
@@ -2907,7 +2979,10 @@ def poll_serial_events():
             is_legacy_range_stream = (
                 len(rx_fields) == 3 and rx_fields[0] == "RX" and
                 rx_fields[2].startswith("OBSTACLE_READING|"))
-            if not is_legacy_range_stream:
+            is_imu_stream = (
+                len(rx_fields) == 3 and rx_fields[0] == "RX" and
+                rx_fields[2].startswith("IMU_STATUS|"))
+            if not is_legacy_range_stream and not is_imu_stream:
                 append_serial_log("ESP32 -> PC: " + line)
             if line.startswith("READY|"):
                 fake_robot_mode = False
@@ -3002,10 +3077,12 @@ def poll_serial_events():
                 if motor_test_status_text is not None:
                     motor_test_status_text.set("Fake mode failed: %s" % line.split("|", 2)[2])
             elif line.startswith("RX|"):
-                serial_status_text.set(
-                    "Local motor-test response received"
-                    if line.startswith("RX|LOCAL|") else "Robot radio message received"
-                )
+                is_imu_sample = line.startswith("RX|") and "|IMU_STATUS|" in line
+                if not is_imu_sample:
+                    serial_status_text.set(
+                        "Local motor-test response received"
+                        if line.startswith("RX|LOCAL|") else "Robot radio message received"
+                    )
                 handle_robot_radio_event(line)
             elif line.startswith("TX_FAIL|") or line.startswith("ERROR|"):
                 serial_status_text.set(line)

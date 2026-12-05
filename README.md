@@ -228,9 +228,9 @@ The robot has no wheel encoders or localization feedback. `DONE` and
 `TILE_DONE` confirm that the scheduled motor timings elapsed and outputs were
 stopped; the coordinates remain open-loop estimates. Battery sag, friction,
 load, startup delay, and motor mismatch can change actual travel. The desktop's
-Robot hardware setup popup measures speed at the selected hardware limit of 75%
-PWM and sends replacement values to the robot for the current firmware
-session. The firmware boots with defaults of 192.120 mm/s drive speed,
+Robot hardware setup popup can optionally measure speed with a 75% PWM pulse
+and send replacement values to the robot for the current firmware session. The
+firmware boots with defaults of 192.120 mm/s drive speed,
 185.980 mm wheel track, 75% PWM, and start pose (0.5 ft, 0.5 ft, 0 degrees).
 Runtime overrides reset when the robot restarts and the source-code defaults
 return. Recalibrate when the supply, floor, load, or motor setup changes. RAM
@@ -250,8 +250,9 @@ missing. The current firmware includes defaults, so it should report
 `PATH_READY|POSE_VALID` without requiring calibration. A matching reply token
 ties a reply to the request just sent.
 
-After both links pass, the popup allows an optional forward calibration pulse. Place
-the robot on a clear, level floor with a straight path, ensure both motors are
+After both links pass, the saved drive and track values can be used as-is. To
+recalibrate, expand **Show optional drive calibration (moves the robot)** and
+run the optional forward calibration pulse. Place the robot on a clear, level floor with a straight path, ensure both motors are
 wired for forward motion, and keep the physical motor-power disconnect
 reachable. The pulse drives both motors forward at `49151/65535`, about 75%
 PWM, for 1500 ms. This is a real movement command. Wait for
@@ -293,18 +294,28 @@ under the same supply, floor, and robot load intended for operation.
 
 ### PID experiment using the LSM6DSO IMU
 
-The `pid-exp` branch adds the LSM6DSO driver and a one-shot **Read IMU signals**
-diagnostic; it does not yet add PID motor control. The planner's `SEG` packet already gives
+The `pid-exp` branch adds the LSM6DSO driver and a continuous IMU signal stream;
+it does not yet add PID motor control. The setup window's **Start IMU stream**
+button sends readings to the PC at 10 Hz and **Stop IMU stream** ends the feed.
+The robot samples the sensor locally at a nominal 50 Hz, while the app displays
+the latest sample without adding every sample to the activity log or updating
+the control-board TFT. The planner's `SEG` packet already gives
 the robot a target distance and pivot/heading. The proposed controller would
 use gyro feedback to correct relative yaw and accelerometer data to explore
 short-segment distance feedback, with the existing measured speed retained as
 a feed-forward estimate. A short, physically checked forward pulse and a
 known-direction turn are needed to map the mounted IMU axes and signs to robot
-forward and positive rotation. On the Adafruit ESP32-S3 TFT Feather, the
+forward and positive rotation. The sensor is mounted with its +Z axis facing
+the vehicle front, so accelerometer Z is the forward-axis signal; yaw gyro
+axis still depends on the sensor's physical orientation. On the Adafruit
+ESP32-S3 TFT Feather, the
 firmware enables the shared STEMMA QT/TFT I2C power on GPIO21 and uses SCL
 GPIO41 and SDA GPIO42. It scans both common LSM6DSO addresses, 0x6A and 0x6B.
-Readings are sampled locally at a nominal 50 Hz for future control but are sent to the
-desktop only when requested; no I2C reads run in a timer interrupt.
+Readings are sampled locally at a nominal 50 Hz, and the live feed is sent to
+the desktop only while its stream toggle is on; no I2C reads run in a timer
+interrupt. The drive calibration panel is collapsed by default because the
+robot already has saved speed and track-width values. Expanding it reveals an
+optional 75% motor pulse for cases where the operator wants to recalibrate.
 
 The distance estimate from double-integrated acceleration will drift, so this
 experiment cannot yet promise accurate distance or eliminate route-level
@@ -490,8 +501,9 @@ This check needs both ESP32 boards powered and set to the same Wi-Fi channel.
    needs inspection.
 3. Defaults are 192.120 mm/s, 185.980 mm wheel track, 75% PWM, and start pose
    (0.5 ft, 0.5 ft, 0 degrees). If conditions changed or those values are
-   unsuitable, put the robot on a clear, level straight path and press **Run 75% drive
-   calibration pulse** and confirm the movement warning. Both motors run
+   unsuitable, expand the optional drive calibration section. Put the robot on a
+   clear, level straight path and press **Run optional 75% drive pulse** after
+   confirming the movement warning. Both motors run
    forward at 75% PWM for 1500 ms. Keep the physical motor supply disconnect
    reachable.
 4. After `MOTOR_TEST_DONE`, measure how far the same point on the front moved.
