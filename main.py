@@ -120,6 +120,8 @@ water_alert_tiles = {}              # Active robot water event IDs by map tile.
 sensor_alert_popups = {}            # Seen active sensor event IDs -> popup or dismissed.
 spill_mode = False                  # When True, clicks place spills in two steps.
 spill_selection_cell = None          # Tile chosen before selecting its small patch.
+local_view_mode_var = None           # Auto-follow the active tile or inspect a clicked tile.
+local_view_cell = None               # Tile shown when manual local-view selection is active.
 detected_spill_indices = set()       # Do not repeatedly stop for one detected patch.
 leak_detection_events = []           # Record the pose and spill point at each stop.
 leak_stop_latched = False            # Requires an operator acknowledgment to resume.
@@ -298,9 +300,17 @@ ttk.Label(view_frame, text="Map: next target and robot position").grid(
     row=0, column=0, sticky="w", pady=(0, 4)
 )
 pattern_info_text = tk.StringVar()
-ttk.Label(view_frame, textvariable=pattern_info_text, wraplength=LOCAL_PIXELS).grid(
-    row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4)
+local_view_controls = ttk.Frame(view_frame)
+local_view_controls.grid(row=0, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+ttk.Label(local_view_controls, text="Local motion:").grid(row=0, column=0, sticky="w")
+local_view_mode_var = tk.StringVar(value="Auto follow")
+local_view_mode_menu = ttk.Combobox(
+    local_view_controls, textvariable=local_view_mode_var,
+    values=("Auto follow", "Click tile to inspect"),
+    state="readonly", width=22,
 )
+local_view_mode_menu.grid(row=0, column=1, padx=(6, 0), sticky="w")
+local_view_mode_menu.bind("<<ComboboxSelected>>", lambda _event: change_local_view_mode())
 
 canvas = tk.Canvas(
     view_frame, width=MAP_WIDTH, height=MAP_HEIGHT,
@@ -323,6 +333,9 @@ local_canvas = tk.Canvas(
 local_canvas.grid(row=1, column=1, padx=(12, 0), sticky="n")
 local_canvas.bind(
     "<Button-1>", lambda event: handle_spill_patch_click(event.x, event.y)
+)
+ttk.Label(view_frame, textvariable=pattern_info_text, wraplength=LOCAL_PIXELS).grid(
+    row=2, column=1, padx=(12, 0), sticky="w", pady=(4, 0)
 )
 
 # StringVar holds text that Tkinter widgets can observe. When its value changes,
@@ -772,6 +785,14 @@ def draw_map(target_canvas, show_robot):
 
     # The single map shows completed visit numbers and the selected target.
     if target_canvas is canvas:
+        if (local_view_mode_var.get() == "Click tile to inspect"
+                and local_view_cell is not None):
+            row, column = local_view_cell
+            x, y = column * CELL_PIXELS, row * CELL_PIXELS
+            target_canvas.create_rectangle(
+                x + 4, y + 4, x + CELL_PIXELS - 4, y + CELL_PIXELS - 4,
+                outline="#7a4aa5", width=3,
+            )
         # This is a list comprehension: call map_center for every (row, column)
         # pair in the recorded completion order and collect the results.
         centers = [map_center(r, c) for r, c in grid.order]
@@ -885,6 +906,10 @@ def draw_local_pattern():
         points = make_search_path(pattern_choice.get())
         view_cell = spill_selection_cell
         view_pattern = pattern_choice.get()
+    elif local_view_mode_var.get() == "Click tile to inspect":
+        points = make_search_path(pattern_choice.get())
+        view_cell = local_view_cell if local_view_cell is not None else grid.target_cell
+        view_pattern = pattern_choice.get()
     else:
         points = path_points or make_search_path(pattern_choice.get())
         view_cell = grid.target_cell
@@ -930,7 +955,9 @@ def draw_local_pattern():
 
         # Highlight the next waypoint in orange so the user can follow the
         # current instruction against the full blue pattern.
-        if (not choosing_spill_patch and view_cell is not None
+        if (not choosing_spill_patch
+                and local_view_mode_var.get() == "Auto follow"
+                and view_cell is not None
                 and not travel_points and path_index < len(xy)):
             row, column = view_cell
             local_x = robot_column - column
@@ -951,9 +978,12 @@ def draw_local_pattern():
 
     # The local preview's arrow/dot mirrors the robot's position and heading
     # relative to its current target cell, when it is inside that cell.
-    if grid.target_cell is not None and not choosing_spill_patch:
-        local_x = robot_column - grid.target_cell[1]
-        local_y = robot_row - grid.target_cell[0]
+    robot_tile = (int(robot_row), int(robot_column))
+    if (view_cell is not None and not choosing_spill_patch
+            and view_cell == robot_tile
+            and (local_view_mode_var.get() == "Auto follow" or not travel_points)):
+        local_x = robot_column - view_cell[1]
+        local_y = robot_row - view_cell[0]
         # While transiting between map cells, hide the local zoomed robot. During
         # searching, allow it to appear slightly outside the tile boundary.
         # Include the small area beyond each tile edge that the search route
@@ -1003,17 +1033,26 @@ def redraw():
     draw_map(canvas, show_robot=True)
     draw_local_pattern()
     update_command_readout()
-    if active_pattern == "Zigzag":
-        pattern_info_text.set(
+    shown_pattern = (pattern_choice.get()
+                     if local_view_mode_var.get() == "Click tile to inspect"
+                     else active_pattern)
+    if shown_pattern == "Zigzag":
+        pattern_description = (
             "Zigzag: %.2f in swath, max %.2f in lane pitch, >= %.1f in overlap | track %.2f in" % (
                 SEARCH_SWATH_IN, MAX_LANE_PITCH_IN, SEARCH_OVERLAP_IN,
                 WHEEL_TRACK_IN,
-            )
-        )
+            ))
     else:
-        pattern_info_text.set(
-            "Circle spiral | Robot: 7×5 in, arrow along width (body shown in red)"
-        )
+        pattern_description = "Circle spiral | Robot: 7x5 in, arrow along width (body shown in red)"
+    if local_view_mode_var.get() == "Auto follow":
+        viewed_cell = grid.target_cell
+        view_description = "Auto follow: active tile"
+    else:
+        viewed_cell = local_view_cell if local_view_cell is not None else grid.target_cell
+        view_description = "Click a map tile to inspect its local motion"
+    if viewed_cell is not None:
+        view_description += " (%d, %d)" % (viewed_cell[0] + 1, viewed_cell[1] + 1)
+    pattern_info_text.set(view_description + " | " + pattern_description)
     route_status.set(
         f"Completed: {len(grid.searched)} / {ROWS * COLUMNS - len(grid.obstacles)} "
         f"searchable squares    |    Obstacles: {len(grid.obstacles)}"
@@ -1154,6 +1193,14 @@ def handle_map_click(x, y):
             )
         redraw()
         return
+    if local_view_mode_var.get() == "Click tile to inspect":
+        global local_view_cell
+        local_view_cell = cell
+        status_text.set(
+            "Showing local motion for row %d, column %d. Switch to Auto follow to track the active tile." %
+            (row + 1, column + 1))
+        redraw()
+        return
     toggle_obstacle_at(x, y)
 
 
@@ -1259,6 +1306,20 @@ def choose_next_target():
         f"Searching row {row + 1}, column {column + 1} (1 ft square); "
         f"completed {len(grid.searched)}."
     )
+    redraw()
+
+
+def change_local_view_mode(*_):
+    """Switch between following the active tile and previewing a clicked tile."""
+    global local_view_cell
+    if local_view_mode_var.get() == "Auto follow":
+        local_view_cell = None
+        status_text.set("Local motion view follows the active search tile.")
+    else:
+        if local_view_cell is None:
+            local_view_cell = grid.target_cell or (int(robot_row), int(robot_column))
+        status_text.set(
+            "Click a map tile to preview its local search path; map clicks no longer edit obstacles.")
     redraw()
 
 
@@ -1392,7 +1453,7 @@ def reset_search():
     """Clear search progress and restore the default racks and start position."""
     global robot_row, robot_column, robot_heading, path_points, path_index
     global travel_points, planned_route, active_pattern, paused, spill_mode
-    global spill_selection_cell
+    global spill_selection_cell, local_view_cell
     global leak_stop_latched
     if hardware_mission_id is not None:
         serial_status_text.set("Wait for or stop the active hardware path before resetting")
@@ -1417,6 +1478,7 @@ def reset_search():
     path_index = 0
     travel_points = []
     planned_route = []
+    local_view_cell = None
     active_pattern = pattern_choice.get()
     completed_path_records.clear()
     spill_points.clear()
