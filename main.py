@@ -261,7 +261,7 @@ hardware_pid_gyro_sign_var = None
 hardware_pid_status = None
 hardware_pid_settings = {
     "enabled": True, "kp": "0.012", "ki": "0.000", "kd": "0.004",
-    "gyro_sign": "-1",
+    "gyro_sign": "1",
 }
 manual_timing_settings = {
     "drive_ms": DEFAULT_ONE_FOOT_DRIVE_MS,
@@ -1706,7 +1706,7 @@ def open_hardware_setup():
         command=toggle_imu_stream)
     hardware_imu_stream_button.grid(row=7, column=0, sticky="w", pady=(4, 0))
     hardware_imu_sensor_status = tk.StringVar(
-        value="LSM6DSO: stream off. -Z is vehicle-forward; verify gyro-X sign.")
+        value="LSM6DSO: stream off. -X is down, -Z is forward; +gyro X is right.")
     ttk.Label(body, textvariable=hardware_imu_sensor_status, wraplength=560,
               justify="left").grid(row=8, column=0, columnspan=4, sticky="w")
 
@@ -1740,7 +1740,8 @@ def open_hardware_setup():
                command=apply_hardware_pid_settings).grid(
                    row=3, column=0, columnspan=3, sticky="w", pady=(6, 2))
     hardware_pid_status = tk.StringVar(
-        value=("Axes: +X down/yaw, -Y right, -Z forward. Starting TT-motor gains "
+        value=("Axes: -X down, -Y right, -Z forward; +gyro X right, -gyro X left. "
+               "Starting TT-motor gains "
                "are estimates; verify gyro sign and tune on a secured, clear path."))
     ttk.Label(pid_frame, textvariable=hardware_pid_status, wraplength=540,
               justify="left").grid(row=4, column=0, columnspan=8, sticky="w")
@@ -2053,14 +2054,14 @@ def run_timing_calibration(kind):
     if kind == "drive":
         directions = (1, 1)
         title = "Robot will drive forward"
-        prompt = ("Drive both motors forward at 75% PWM for %d ms. "
+        prompt = ("Drive both motors forward at 75%% PWM for %d ms. "
                   "Measure how far the same front point travels; tune the time "
                   "until it is 1 ft. Ensure there is at least 1 ft of clear path." % duration_ms)
         token_prefix = "CALD"
     else:
         directions = (1, -1)
         title = "Robot will pivot"
-        prompt = ("Pivot the robot using opposite 75% PWM wheel outputs for %d ms. "
+        prompt = ("Pivot the robot using opposite 75%% PWM wheel outputs for %d ms. "
                   "Measure the angle; tune the time until it turns 90 degrees. "
                   "Keep the robot in a clear area." % duration_ms)
         token_prefix = "PIVT"
@@ -2090,9 +2091,9 @@ def run_timing_calibration(kind):
     hardware_setup_stage = "pulse_running"
     hardware_radio_ready = False
     hardware_setup_status.set(
-        ("1-ft drive timing check running at 75% PWM for %d ms. Measure front-point travel after it stops." % duration_ms)
+        ("1-ft drive timing check running at 75%% PWM for %d ms. Measure front-point travel after it stops." % duration_ms)
         if kind == "drive" else
-        "90-degree pivot timing check running at 75% PWM for %d ms." % duration_ms)
+        "90-degree pivot timing check running at 75%% PWM for %d ms." % duration_ms)
     update_hardware_setup_controls()
     window.after(duration_ms + 2500, hardware_calibration_timeout, token)
 
@@ -2761,7 +2762,7 @@ def handle_robot_radio_event(line):
 
     if kind == "IMU_STATUS" and len(robot_fields) >= 9:
         message = (
-            "LSM6DSO 0x%s | accel g X=%s Y=%s Z=%s | gyro deg/s X=%s Y=%s Z=%s | -Z faces vehicle front." % (
+            "LSM6DSO 0x%s | accel g X=%s Y=%s Z=%s | gyro deg/s X=%s Y=%s Z=%s | -X down, -Z forward; +gyro X right." % (
                 robot_fields[2], robot_fields[3], robot_fields[4],
                 robot_fields[5], robot_fields[6], robot_fields[7],
                 robot_fields[8]))
