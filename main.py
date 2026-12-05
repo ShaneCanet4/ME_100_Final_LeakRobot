@@ -2354,7 +2354,7 @@ def handle_robot_radio_event(line):
         if hardware_setup_status is not None:
             if kind == "OBSTACLE_READING" and len(robot_fields) >= 6:
                 hardware_setup_status.set(
-                    "Obstacle live: raw %s cm, mode %s, interpreted %s cm, %s, clear reads %s, near confirmations %s/10." % (
+                    "Obstacle live: raw %s cm, mode %s, interpreted %s cm, %s, clear reads %s, near confirmations %s/3." % (
                         robot_fields[1], robot_fields[2], robot_fields[3],
                         robot_fields[4], robot_fields[5],
                         robot_fields[6] if len(robot_fields) > 6 else "?"))
@@ -2366,7 +2366,7 @@ def handle_robot_radio_event(line):
                 assumption = robot_fields[6] if len(robot_fields) > 6 else "UNKNOWN"
                 hardware_setup_status.set(
                     "Obstacle sensor: mode %s, distance %s cm, clear samples %s (%s). "
-                    "Only ten consecutive valid readings below 20 cm trigger a stop; invalid readings count as far." % (
+                    "Three consecutive valid readings below 20 cm trigger a stop; invalid readings count as far." % (
                         robot_fields[2], robot_fields[3],
                         robot_fields[4] if len(robot_fields) > 4 else "?",
                         assumption))
@@ -2376,7 +2376,7 @@ def handle_robot_radio_event(line):
                     hardware_setup_clear_recheck_sent = False
             elif kind == "OBSTACLE_CLEAR_ACK":
                 hardware_setup_status.set(
-                    "Obstacle state manually set to CLEAR. Ten consecutive valid readings below 20 cm will block motion again.")
+                    "Obstacle state manually set to CLEAR. Three consecutive valid readings below 20 cm will block motion again.")
                 maybe_recheck_robot_after_clear()
             elif kind == "OBSTACLE_ERROR" and len(robot_fields) >= 3:
                 hardware_setup_status.set(
@@ -2425,7 +2425,7 @@ def handle_robot_radio_event(line):
             elif path_status == "PATH_BLOCKED_OBSTACLE":
                 hardware_setup_stage = "radio_error"
                 hardware_setup_status.set(
-                    "Robot radio is connected, but obstacle safety has ten confirmed near readings. Clear the sensor view (20 cm or more) or use Set obstacle clear, then retry the radio check.")
+                    "Robot radio is connected, but obstacle safety has three confirmed near readings. Clear the sensor view (20 cm or more) or use Set obstacle clear, then retry the radio check.")
             elif path_status == "PATH_BLOCKED_LEAK":
                 hardware_setup_stage = "radio_error"
                 hardware_setup_status.set(

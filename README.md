@@ -154,11 +154,11 @@ resume. Accepting a leak locks motion; after the sensor is dry for 1.5 seconds,
 send `LEAK_RESET|event_id` to unlock and recalibrate.
 
 Connect the RCWL-1601 ultrasonic sensor TRIG to GPIO17 and ECHO to GPIO18.
-It stops motion only after ten consecutive valid readings below 20 cm. Any
+It stops motion only after three consecutive valid readings below 20 cm. Any
 valid reading at or above 20 cm, and any invalid echo, counts as far and breaks
 the consecutive near-reading run. Once stopped, three far readings resume the
 paused path. You can use **Set obstacle clear** to clear the obstacle state;
-ten new consecutive valid readings below 20 cm are then required to stop again.
+three new consecutive valid readings below 20 cm are then required to stop again.
 Because invalid echoes count as far, this policy can allow motion without a
 current valid range; validate it on the hardware. Use appropriate level shifting on ECHO if
 the sensor outputs 5 V; ESP32 GPIOs are not 5 V tolerant. The robot sends

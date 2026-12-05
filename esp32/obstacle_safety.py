@@ -8,7 +8,7 @@ ECHO_GPIO = 18
 STOP_CM = 20
 CLEAR_CM = 20
 CLEAR_SAMPLES = 3
-NEAR_CONFIRM_SAMPLES = 10
+NEAR_CONFIRM_SAMPLES = 3
 SAMPLE_MS = 65
 ECHO_TIMEOUT_US = 25000
 ALERT_REPEAT_MS = 1200
@@ -42,7 +42,7 @@ class ObstacleController:
     def __init__(self, context, sonar=None):
         self.c = context
         self.sonar = sonar or RCWL1601()
-        # Start permissive: only ten consecutive valid near readings latch a stop.
+        # Start permissive: only three consecutive valid near readings latch a stop.
         self.mode = self.CLEAR
         self.distance_cm = CLEAR_CM
         self.measured_cm = None
