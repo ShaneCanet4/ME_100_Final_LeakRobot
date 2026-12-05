@@ -228,8 +228,8 @@ The robot has no wheel encoders or localization feedback. `DONE` and
 `TILE_DONE` confirm that the scheduled motor timings elapsed and outputs were
 stopped; the coordinates remain open-loop estimates. Battery sag, friction,
 load, startup delay, and motor mismatch can change actual travel. The desktop's
-Robot hardware setup popup can optionally measure speed with a 75% PWM pulse
-and send replacement values to the robot for the current firmware session. The
+Robot hardware setup popup lets the operator choose IMU PID or manual timed
+motion and send replacement settings to the robot for the current firmware session. The
 firmware boots with defaults of 192.120 mm/s drive speed,
 185.980 mm wheel track, 75% PWM, and start pose (0.5 ft, 0.5 ft, 0 degrees).
 Runtime overrides reset when the robot restarts and the source-code defaults
@@ -250,40 +250,32 @@ missing. The current firmware includes defaults, so it should report
 `PATH_READY|POSE_VALID` without requiring calibration. A matching reply token
 ties a reply to the request just sent.
 
-After both links pass, the saved drive and track values can be used as-is. To
-recalibrate, expand **Show optional drive calibration (moves the robot)** and
-run the optional forward calibration pulse. Place the robot on a clear, level floor with a straight path, ensure both motors are
-wired for forward motion, and keep the physical motor-power disconnect
-reachable. The pulse drives both motors forward at `49151/65535`, about 75%
-PWM, for 1500 ms. This is a real movement command. Wait for
-`MOTOR_TEST_DONE|token|elapsed_ms`; then measure how far the same point on the
-robot's front moved in a straight line. Enter that positive distance in cm and
-the wheel-center spacing in cm. If it moved backward or turned sharply, correct
-the motor direction/wiring before using the result.
+After both links pass, expand **Show manual 1-ft / 90-degree timing calibration**
+to tune the saved runtime estimates. **Run 1-ft forward timing pulse** drives
+both motors forward at 75% PWM for the entered duration. Measure front-point
+travel, adjust the runtime until it travels 1 ft, then repeat as needed.
+**Run 90° pivot timing pulse** drives the wheels in opposite directions at 75%
+PWM. Measure the angle and adjust its runtime until the robot turns 90 degrees.
+The pulses can run up to 3000 ms; keep a clear area and motor-power disconnect
+within reach. The calibration panel targets 1 ft and 90 degrees at 75% duty.
 
-PWM means pulse-width modulation: the ESP32 switches the motor-driver input on and off quickly, and duty is the fraction of each cycle that is on. The app converts the measurement to millimetres and calculates average speed:
-
-```text
-speed_mm_s = measured_distance_cm * 10 / (elapsed_ms / 1000)
-```
-
-For the ideal differential-drive approximation, turning rate is derived from
-that speed and the measured distance between the left and right wheel centers
-(track width):
+The **Use IMU PID** setting selects gyro-X turn/heading feedback; turning it
+off selects manual timed pivots and heading. Apply timing settings after
+adjusting either runtime. The app converts the 1-ft runtime to average speed
+and the 90-degree runtime to an equivalent wheel track for the existing
+`PATH_CONFIG` packet:
 
 ```text
-turn_rate_deg_s = (2 * speed_mm_s / track_width_mm) * (180 / pi)
+drive_speed_mm_s = 304.8 * 1000 / drive_ms_per_foot
+turn_rate_deg_s = 90000 / pivot_ms_per_90_degrees
+equivalent_track_mm = 2 * drive_speed_mm_s * 180 / (pi * turn_rate_deg_s)
 ```
 
-This assumes both wheels travel at the same speed and the robot pivots around
-the midpoint between them. The app asks you to return the robot to the map's
-marked starting position and heading before sending `PATH_CONFIG`. That packet
-contains the measured speed, track width, fixed 75% PWM duty, and confirmed
-starting pose. The robot replies `PATH_CONFIGURED`, then the app repeats the
-radio ping and requires `PATH_READY`, `POSE_VALID`, and a pose matching the map
-before enabling **Start robot search**. Calibration overrides are held in robot
-RAM; they are not written into firmware or flash memory. RAM is temporary
-working memory and is cleared by reset, restoring firmware defaults.
+Return the robot to the map's marked starting position and heading before
+applying `PATH_CONFIG`. The robot replies `PATH_CONFIGURED`, then the app
+repeats the radio ping and requires `PATH_READY`, `POSE_VALID`, and a matching
+pose before enabling **Start robot search**. Settings are held in robot RAM and
+reset to firmware defaults after a board restart.
 
 This is a rough average-speed model, not a promise that PWM creates perfectly
 constant physical speed. Motor startup, battery voltage, load, floor friction,
@@ -349,7 +341,7 @@ MOTOR_STOP|test_id
 
 The robot answers `RADIO_PING` with `RADIO_PONG|token|path_status|pose_status|x|y|heading`. `path_status` is `PATH_READY` or `PATH_NOT_CONFIGURED`; `pose_status` is `POSE_VALID` or `POSE_UNKNOWN`. A matching PONG verifies radio communication even when calibration is not configured.
 The panel offers forward, reverse, pivot-left/right, and Motor A/B-only jogs.
-Choose duty from 1--75 percent and duration from 100--1500 ms. The default is
+Choose duty from 1--75 percent and duration from 100--3000 ms. The default is
 30 percent for 400 ms. The robot acknowledges start and reports when the timer
 ends; the reply does not verify that a wheel moved. Check movement visually,
 starting with the drive wheels raised and one motor at a time. Wireless STOP is
@@ -503,22 +495,19 @@ This check needs both ESP32 boards powered and set to the same Wi-Fi channel.
    Expect `PATH_READY|POSE_VALID` with the current firmware defaults. A
    `PATH_NOT_CONFIGURED` status means the robot firmware or motor-driver setup
    needs inspection.
-3. Defaults are 192.120 mm/s, 185.980 mm wheel track, 75% PWM, and start pose
-   (0.5 ft, 0.5 ft, 0 degrees). If conditions changed or those values are
-   unsuitable, expand the optional drive calibration section. Put the robot on a
-   clear, level straight path and press **Run optional 75% drive pulse** after
-   confirming the movement warning. Both motors run
-   forward at 75% PWM for 1500 ms. Keep the physical motor supply disconnect
-   reachable.
-4. After `MOTOR_TEST_DONE`, measure how far the same point on the front moved.
-   Enter positive travel in cm and the distance between wheel centre lines in
-   cm. A backwards or sharply curved run means the motor direction/wiring must
-   be corrected before using the measurement.
+3. Select **Use IMU PID** to try gyro-X turn and heading feedback. Clear it to
+   use timed pivots and open-loop heading. Apply PID settings after changing
+   gains or mode.
+4. For manual timing setup, expand **Show manual 1-ft / 90-degree timing
+   calibration**. Run the forward pulse on a clear, level path, measure travel,
+   and adjust its runtime until it moves 1 ft. Run the pivot pulse, measure the
+   angle, and adjust its runtime until it turns 90 degrees. Both pulses use
+   75% PWM. Keep the physical motor-power disconnect reachable.
 5. Return the robot to the desktop map's marked start point and heading, then
-   click **Calculate and send calibration** and confirm its pose prompt. Inspect
-   the log for `PATH_CONFIG` / `PATH_CONFIGURED` and the following
-   `PATH_READY|POSE_VALID` reply. The override is stored only in robot RAM; a
-   reset restores the firmware defaults.
+   click **Apply 1-ft / 90° timing settings**. Inspect the log for
+   `PATH_CONFIG` / `PATH_CONFIGURED` and the following `PATH_READY|POSE_VALID`
+   reply. Timing overrides are stored only in robot RAM; a reset restores the
+   firmware defaults.
 6. Click **Start robot search** only after the popup reports the matching start
    pose. The app then begins the normal tile manifest and segment sequence.
 

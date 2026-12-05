@@ -50,9 +50,9 @@ from serial_protocol import (
     make_task_message,
 )
 from esp32.motor_test_protocol import (
-    DEFAULT_DRIVE_SPEED_MM_S,
-    DEFAULT_TRACK_WIDTH_MM,
     DEFAULT_PATH_DUTY_U16,
+    DEFAULT_ONE_FOOT_DRIVE_MS,
+    DEFAULT_NINETY_DEG_PIVOT_MS,
     MAX_MOTOR_TEST_DURATION_MS,
     make_motor_stop_message,
     make_motor_test_message,
@@ -262,23 +262,27 @@ hardware_pid_settings = {
     "enabled": True, "kp": "0.012", "ki": "0.000", "kd": "0.004",
     "gyro_sign": "-1",
 }
+manual_timing_settings = {
+    "drive_ms": DEFAULT_ONE_FOOT_DRIVE_MS,
+    "pivot_ms": DEFAULT_NINETY_DEG_PIVOT_MS,
+}
 hardware_setup_radio_button = None
 hardware_setup_pulse_button = None
+hardware_setup_pivot_button = None
 hardware_setup_apply_button = None
 hardware_setup_start_button = None
-hardware_setup_distance_var = None
-hardware_setup_track_var = None
+hardware_setup_drive_ms_var = None
+hardware_setup_pivot_ms_var = None
 hardware_setup_stage = "closed"
 hardware_setup_radio_verified = False
 hardware_setup_radio_token = None
 hardware_setup_radio_purpose = None
 hardware_setup_clear_recheck_sent = False
 hardware_calibration_token = None
+hardware_calibration_kind = None
 hardware_calibration_config_token = None
-hardware_calibration_elapsed_ms = None
 next_calibration_id = 1
 CALIBRATION_DUTY_U16 = DEFAULT_PATH_DUTY_U16
-CALIBRATION_DURATION_MS = 1500
 
 # Put both visualizations next to each other in one frame/window.
 view_frame = ttk.Frame(window, padding=(10, 0, 10, 0))
@@ -318,14 +322,14 @@ local_canvas.bind(
 
 # StringVar holds text that Tkinter widgets can observe. When its value changes,
 # the Label connected with textvariable below displays the new text automatically.
-status_text = tk.StringVar(value="Starting search…")
+status_text = tk.StringVar(value="Starting searchâ€¦")
 # Label(textvariable=...) displays the live StringVar; padding adds space around it.
 ttk.Label(window, textvariable=status_text, padding=8).grid(row=2, column=0, sticky="w")
 ttk.Label(
     window,
     text=("Dark gray = rack rows; red = physical obstacle stop; blue = water alert. "
           "2 ft aisles and 1 ft perimeter are clear. "
-          "Robot body = 7×5 in; arrow follows its 5 in width. "
+          "Robot body = 7Ã—5 in; arrow follows its 5 in width. "
           "Blue arrows in zoom = search path; orange = next route/waypoint."),
     wraplength=MAP_WIDTH + LOCAL_PIXELS + 30,
     padding=(8, 0, 8, 8),
@@ -484,7 +488,7 @@ def update_command_readout():
         return
     destination = current_destination()
     if destination is None:
-        command_text.set("Preparing the next waypoint…")
+        command_text.set("Preparing the next waypointâ€¦")
         movement_vector_text.set("Upcoming movement-command vector: []")
         return
 
@@ -506,7 +510,7 @@ def update_command_readout():
         if abs(turn) > math.radians(3):
             turn_word = "right" if turn > 0 else "left"
             command_text.set(
-                f"Next: pivot {turn_word} {abs(math.degrees(turn)):.0f}° in place, "
+                f"Next: pivot {turn_word} {abs(math.degrees(turn)):.0f}Â° in place, "
                 f"then drive forward {distance:.2f} ft toward {desired_direction} ({description})."
             )
         else:
@@ -539,10 +543,10 @@ def update_command_readout():
                 pivot_text = "KEEP HEADING"
             else:
                 side = "RIGHT" if pivot > 0 else "LEFT"
-                pivot_text = f"PIVOT {side} {abs(pivot):.0f}°"
+                pivot_text = f"PIVOT {side} {abs(pivot):.0f}Â°"
             display_items.append(
                 f"{{{pivot_text}; DRIVE to x={item['target_x_ft']:.2f}, "
-                f"y={item['target_y_ft']:.2f} ft; heading={item['global_heading_degrees']:.0f}°}}"
+                f"y={item['target_y_ft']:.2f} ft; heading={item['global_heading_degrees']:.0f}Â°}}"
             )
         remaining_count = len(movement_command_vector) - display_limit
         if remaining_count > 0:
@@ -558,7 +562,7 @@ def motion_commands_from_pose(start_x, start_y, start_heading, waypoints):
     """Make one pivot-and-forward command record for each destination point.
 
     x/y are in feet from the map's upper-left corner. The global angle frame is
-    the same as the drawing: 0° east, 90° south, 180° west, 270° north. A
+    the same as the drawing: 0Â° east, 90Â° south, 180Â° west, 270Â° north. A
     positive pivot angle means clockwise/right on this screen; negative means
     counterclockwise/left. Each record is a vector entry the robot could later
     receive: pivot to a global heading, then drive forward to global x/y.
@@ -571,7 +575,7 @@ def motion_commands_from_pose(start_x, start_y, start_heading, waypoints):
         if distance < 1e-6:
             continue  # Already at this waypoint; no pivot or drive is needed.
         target_heading = math.atan2(dy, dx)
-        # Wrap the angle to the shortest signed pivot in [-180°, 180°].
+        # Wrap the angle to the shortest signed pivot in [-180Â°, 180Â°].
         pivot = (target_heading - heading + math.pi) % (2 * math.pi) - math.pi
         commands.append({
             "pivot_angle_degrees": round(math.degrees(pivot), 2),
@@ -1003,7 +1007,7 @@ def redraw():
         )
     else:
         pattern_info_text.set(
-            "Circle spiral | Robot: 7×5 in, arrow along width (body shown in red)"
+            "Circle spiral | Robot: 7Ã—5 in, arrow along width (body shown in red)"
         )
     route_status.set(
         f"Completed: {len(grid.searched)} / {ROWS * COLUMNS - len(grid.obstacles)} "
@@ -1429,7 +1433,7 @@ def refresh_serial_ports():
     """Refresh the COM-port menu from ports currently detected by Windows."""
     global serial_port_map, last_serial_port_signature
     previous_choice = serial_port_choice.get()
-    previous_device = serial_port_map.get(previous_choice, previous_choice.split(" —", 1)[0])
+    previous_device = serial_port_map.get(previous_choice, previous_choice.split(" â€”", 1)[0])
     try:
         ports = available_ports()
     except Exception as error:
@@ -1451,7 +1455,7 @@ def refresh_serial_ports():
     serial_port_map = {}
     for port_info in ports:
         description = (getattr(port_info, "description", None) or "USB serial device").strip()
-        label = "%s — %s" % (port_info.device, description)
+        label = "%s â€” %s" % (port_info.device, description)
         choices.append(label)
         serial_port_map[label] = port_info.device
 
@@ -1572,8 +1576,9 @@ def open_hardware_setup():
     global hardware_pid_enabled_var, hardware_pid_kp_var, hardware_pid_ki_var
     global hardware_pid_kd_var, hardware_pid_gyro_sign_var, hardware_pid_status
     global hardware_setup_radio_button, hardware_setup_pulse_button
+    global hardware_setup_pivot_button
     global hardware_setup_apply_button, hardware_setup_start_button
-    global hardware_setup_distance_var, hardware_setup_track_var
+    global hardware_setup_drive_ms_var, hardware_setup_pivot_ms_var
     global hardware_setup_stage
     if hardware_mission_id is not None:
         serial_status_text.set("Wait for the current robot path to finish or stop before opening setup.")
@@ -1602,14 +1607,14 @@ def open_hardware_setup():
         "Close Thonny or other serial monitors. The boards must use the same Wi-Fi channel.\n"
         "2. Identify the main-control board. Setup automatically pings the fixed robot MAC "
         "d0:cf:13:09:84:48. Both boards are configured with fixed peer MACs and channel 1.\n"
-        "3. The robot starts with the latest measured defaults: "
-        "%.3f mm/s, %.3f mm wheel track, and %d/65535 PWM. Recalibrate if the "
-        "battery, floor, load, or motor hardware changes.\n"
-        "4. Saved values work without calibration. Only expand the optional "
-        "calibration section if you want to move the robot and replace them.\n\n"
-        "The optional calibration pulse moves the real robot. Keep a clear path "
+        "3. Choose IMU PID or manual timing. Manual timing uses 75%% PWM and "
+        "targets 1 ft forward and a 90-degree pivot; starting estimates are "
+        "%d ms and %d ms.\n"
+        "4. Timing settings are optional if the boot defaults suit your floor, "
+        "load, and battery. Expand the manual section to measure and adjust them.\n\n"
+        "Calibration pulses move the real robot. Keep a clear path "
         "and physical access to motor power. It is not an emergency stop."
-    ) % (DEFAULT_DRIVE_SPEED_MM_S, DEFAULT_TRACK_WIDTH_MM, DEFAULT_PATH_DUTY_U16)
+    ) % (DEFAULT_ONE_FOOT_DRIVE_MS, DEFAULT_NINETY_DEG_PIVOT_MS)
     ttk.Label(body, text=instructions, wraplength=560, justify="left").grid(
         row=1, column=0, columnspan=4, sticky="w", pady=(8, 12))
     ttk.Label(body, text="Main-control COM port:").grid(row=2, column=0, sticky="w")
@@ -1662,7 +1667,7 @@ def open_hardware_setup():
     pid_frame = ttk.LabelFrame(body, text="Experimental IMU heading PID", padding=8)
     pid_frame.grid(row=9, column=0, columnspan=4, sticky="ew", pady=(6, 2))
     hardware_pid_enabled_var = tk.BooleanVar(value=hardware_pid_settings["enabled"])
-    ttk.Checkbutton(pid_frame, text="Enable PID on turns and straight runs",
+    ttk.Checkbutton(pid_frame, text="Use IMU PID (off = manual timed turns/heading)",
                     variable=hardware_pid_enabled_var).grid(
                         row=0, column=0, columnspan=4, sticky="w")
     hardware_pid_kp_var = tk.StringVar(value=hardware_pid_settings["kp"])
@@ -1696,40 +1701,48 @@ def open_hardware_setup():
 
     hardware_calibration_visible_var = tk.BooleanVar(value=False)
     ttk.Checkbutton(
-        body, text="Show optional drive calibration (moves the robot)",
+        body, text="Show manual 1-ft / 90-degree timing calibration (moves the robot)",
         variable=hardware_calibration_visible_var,
         command=toggle_hardware_calibration_visibility,
     ).grid(row=10, column=0, columnspan=4, sticky="w", pady=(6, 0))
     hardware_calibration_frame = ttk.LabelFrame(
-        body, text="Optional drive calibration", padding=8)
+        body, text="Manual timing calibration at 75% PWM", padding=8)
     calibration_frame = hardware_calibration_frame
     ttk.Label(
         calibration_frame,
-        text=("The saved speed and track values can be used without this step. "
-              "If recalibration is needed, the pulse drives both motors forward "
-              "at 75% PWM for 1500 ms. Record positive travel only if it moved forward."),
-        wraplength=530,
-    ).grid(row=0, column=0, columnspan=4, sticky="w")
+        text=("Adjust the forward runtime until the same front point travels 1 ft. "
+              "Adjust pivot runtime until the robot turns 90 degrees. Each test "
+              "uses 75% PWM; these measured times configure manual mode and are "
+              "also the timed distance fallback when PID is selected."),
+        wraplength=560,
+    ).grid(row=0, column=0, columnspan=5, sticky="w")
     hardware_setup_pulse_button = ttk.Button(
-        calibration_frame, text="Run optional 75% drive pulse",
-        command=run_drive_calibration_pulse,
+        calibration_frame, text="Run 1-ft forward timing pulse",
+        command=lambda: run_timing_calibration("drive"),
     )
-    hardware_setup_pulse_button.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 8))
-    ttk.Label(calibration_frame, text="Measured front-point travel (cm):").grid(
+    hardware_setup_pulse_button.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 8))
+    hardware_setup_pivot_button = ttk.Button(
+        calibration_frame, text="Run 90Â° pivot timing pulse",
+        command=lambda: run_timing_calibration("pivot"),
+    )
+    hardware_setup_pivot_button.grid(row=1, column=2, columnspan=3, sticky="w", pady=(6, 8))
+    ttk.Label(calibration_frame, text="Forward runtime for 1 ft (ms):").grid(
         row=2, column=0, sticky="w")
-    hardware_setup_distance_var = tk.StringVar(value="28.914")
-    ttk.Entry(calibration_frame, textvariable=hardware_setup_distance_var, width=12).grid(
+    hardware_setup_drive_ms_var = tk.StringVar(value=str(manual_timing_settings["drive_ms"]))
+    ttk.Entry(calibration_frame, textvariable=hardware_setup_drive_ms_var, width=10).grid(
         row=2, column=1, padx=(6, 18), sticky="w")
-    ttk.Label(calibration_frame, text="Wheel-center spacing (cm):").grid(
+    ttk.Label(calibration_frame, text="Pivot runtime for 90Â° (ms):").grid(
         row=2, column=2, sticky="w")
-    hardware_setup_track_var = tk.StringVar(value="18.598")
-    ttk.Entry(calibration_frame, textvariable=hardware_setup_track_var, width=12).grid(
+    hardware_setup_pivot_ms_var = tk.StringVar(value=str(manual_timing_settings["pivot_ms"]))
+    ttk.Entry(calibration_frame, textvariable=hardware_setup_pivot_ms_var, width=10).grid(
         row=2, column=3, padx=(6, 0), sticky="w")
+    hardware_setup_drive_ms_var.trace_add("write", on_manual_timing_edited)
+    hardware_setup_pivot_ms_var.trace_add("write", on_manual_timing_edited)
     hardware_setup_apply_button = ttk.Button(
-        calibration_frame, text="Calculate and send calibration",
+        calibration_frame, text="Apply 1-ft / 90Â° timing settings",
         command=apply_drive_calibration,
     )
-    hardware_setup_apply_button.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
+    hardware_setup_apply_button.grid(row=3, column=0, columnspan=5, sticky="w", pady=(8, 0))
     hardware_calibration_frame.grid(
         row=11, column=0, columnspan=4, sticky="ew", pady=4)
     hardware_calibration_frame.grid_remove()
@@ -1809,7 +1822,7 @@ def apply_hardware_pid_settings():
         if not all(math.isfinite(value) for value in (kp, ki, kd)):
             raise ValueError("PID gains must be finite numbers.")
         if not (0 <= kp <= 0.1 and 0 <= ki <= 0.01 and 0 <= kd <= 0.1):
-            raise ValueError("Use Kp/Kd 0–0.1 and Ki 0–0.01.")
+            raise ValueError("Use Kp/Kd 0â€“0.1 and Ki 0â€“0.01.")
         if gyro_sign not in (-1, 1):
             raise ValueError("Gyro X sign must be -1 or 1.")
     except (TypeError, ValueError) as error:
@@ -1844,6 +1857,17 @@ def toggle_hardware_calibration_visibility():
         hardware_calibration_frame.grid_remove()
 
 
+def on_manual_timing_edited(*_args):
+    global hardware_setup_stage, hardware_radio_ready
+    if hardware_setup_stage == "ready":
+        hardware_setup_stage = "measure"
+        hardware_radio_ready = False
+        if hardware_setup_status is not None:
+            hardware_setup_status.set(
+                "Manual timing changed. Apply the 1-ft / 90-degree settings and verify the robot before starting.")
+        update_hardware_setup_controls()
+
+
 def request_imu_sensor_check():
     if hardware_imu_sensor_status is not None:
         hardware_imu_sensor_status.set("LSM6DSO IMU: waiting for robot reply...")
@@ -1866,9 +1890,14 @@ def update_hardware_setup_controls():
         hardware_setup_pulse_button.configure(
             state="normal" if hardware_setup_stage in ("needs_calibration", "measure", "ready", "pulse_error")
             and active_motor_test_token is None else "disabled")
+    if hardware_setup_pivot_button is not None:
+        hardware_setup_pivot_button.configure(
+            state="normal" if hardware_setup_stage in ("needs_calibration", "measure", "ready", "pulse_error")
+            and active_motor_test_token is None else "disabled")
     if hardware_setup_apply_button is not None:
         hardware_setup_apply_button.configure(
-            state="normal" if hardware_setup_stage == "measure" else "disabled")
+            state="normal" if hardware_setup_stage in ("needs_calibration", "measure", "ready", "pulse_error")
+            else "disabled")
     if hardware_setup_start_button is not None:
         hardware_setup_start_button.configure(
             state="normal" if hardware_radio_ready and hardware_setup_stage == "ready"
@@ -1911,9 +1940,9 @@ def request_hardware_setup_radio(purpose="connect"):
     window.after(3000, timeout)
 
 
-def run_drive_calibration_pulse():
-    """Move both robot wheels forward at the maximum permitted PWM duty."""
-    global next_calibration_id, hardware_calibration_token
+def run_timing_calibration(kind):
+    """Run a bounded 75% drive or pivot pulse for manual timing calibration."""
+    global next_calibration_id, hardware_calibration_token, hardware_calibration_kind
     global active_motor_test_token, hardware_setup_stage, hardware_radio_ready
     if not usb_link_ready or not hardware_setup_radio_verified:
         hardware_setup_status.set("Verify both board connections before sending a motor pulse.")
@@ -1921,19 +1950,41 @@ def run_drive_calibration_pulse():
     if active_motor_test_token is not None or hardware_mission_id is not None:
         hardware_setup_status.set("Wait for the active motor command or path to stop first.")
         return
+    runtime_var = (hardware_setup_drive_ms_var if kind == "drive"
+                   else hardware_setup_pivot_ms_var)
+    try:
+        duration_ms = int(runtime_var.get())
+        if not 100 <= duration_ms <= MAX_MOTOR_TEST_DURATION_MS:
+            raise ValueError("Runtime must be between 100 and %d ms." %
+                             MAX_MOTOR_TEST_DURATION_MS)
+    except (TypeError, ValueError) as error:
+        hardware_setup_status.set("Timing calibration error: %s" % error)
+        return
+    if kind == "drive":
+        directions = (1, 1)
+        title = "Robot will drive forward"
+        prompt = ("Drive both motors forward at 75% PWM for %d ms. "
+                  "Measure how far the same front point travels; tune the time "
+                  "until it is 1 ft. Ensure there is at least 1 ft of clear path." % duration_ms)
+        token_prefix = "CALD"
+    else:
+        directions = (1, -1)
+        title = "Robot will pivot"
+        prompt = ("Pivot the robot using opposite 75% PWM wheel outputs for %d ms. "
+                  "Measure the angle; tune the time until it turns 90 degrees. "
+                  "Keep the robot in a clear area." % duration_ms)
+        token_prefix = "PIVT"
     if not messagebox.askyesno(
-            "Robot will move",
-            "This sends both motors forward at 75% PWM for 1.5 seconds. "
-            "Place the robot on a clear, level path and keep the motor-power disconnect reachable.",
+            title, prompt + " Keep the motor-power disconnect reachable.",
             parent=hardware_setup_window):
         return
-    if not apply_hardware_pid_settings():
+    if kind == "drive" and not apply_hardware_pid_settings():
         return
-    token = "CAL%04d" % next_calibration_id
+    token = "%s%04d" % (token_prefix, next_calibration_id)
     next_calibration_id += 1
     try:
         command = make_motor_test_message(
-            token, 1, 1, CALIBRATION_DUTY_U16, CALIBRATION_DURATION_MS)
+            token, directions[0], directions[1], CALIBRATION_DUTY_U16, duration_ms)
     except Exception as error:
         hardware_setup_status.set("Calibration pulse could not be prepared: %s" % error)
         return
@@ -1941,17 +1992,17 @@ def run_drive_calibration_pulse():
         hardware_setup_status.set("Could not send the calibration pulse.")
         return
     hardware_calibration_token = token
+    hardware_calibration_kind = kind
     active_motor_test_token = token
     pending_motor_test_tokens.add(token)
     hardware_setup_stage = "pulse_running"
     hardware_radio_ready = False
     hardware_setup_status.set(
-        ("Calibration pulse sent at 75% PWM with gyro-X heading PID. Keep clear "
-         "and measure only after MOTOR_TEST_DONE.")
-        if hardware_pid_enabled_var.get() else
-        "Calibration pulse sent at 75% PWM with PID disabled. Keep clear and measure only after MOTOR_TEST_DONE.")
+        ("1-ft drive timing check running at 75% PWM for %d ms. Measure front-point travel after it stops." % duration_ms)
+        if kind == "drive" else
+        "90-degree pivot timing check running at 75% PWM for %d ms." % duration_ms)
     update_hardware_setup_controls()
-    window.after(CALIBRATION_DURATION_MS + 2500, hardware_calibration_timeout, token)
+    window.after(duration_ms + 2500, hardware_calibration_timeout, token)
 
 
 def hardware_calibration_timeout(token):
@@ -1959,6 +2010,8 @@ def hardware_calibration_timeout(token):
     if active_motor_test_token != token:
         return
     send_esp32_line(make_motor_stop_message(token))
+    pending_motor_test_tokens.discard(token)
+    active_motor_test_token = None
     hardware_setup_stage = "pulse_error"
     hardware_setup_status.set(
         "No timed completion reply; STOP was sent. Check the robot and motor power before continuing.")
@@ -1966,35 +2019,44 @@ def hardware_calibration_timeout(token):
 
 
 def apply_drive_calibration():
-    """Convert measured travel to speed and send the runtime path settings."""
+    """Convert 1-ft and 90-degree runtimes into legacy speed/track settings."""
     global hardware_calibration_config_token, hardware_setup_stage, hardware_radio_ready
-    if hardware_calibration_elapsed_ms is None or hardware_calibration_elapsed_ms <= 0:
-        hardware_setup_status.set("Wait for the pulse's MOTOR_TEST_DONE elapsed-time reply first.")
+    if not usb_link_ready or not hardware_setup_radio_verified:
+        hardware_setup_status.set("Verify USB and robot radio before applying timing settings.")
+        return
+    if active_motor_test_token is not None or hardware_mission_id is not None:
+        hardware_setup_status.set("Wait for the active motor command or path to stop first.")
         return
     try:
-        distance_cm = float(hardware_setup_distance_var.get())
-        track_cm = float(hardware_setup_track_var.get())
-        if not math.isfinite(distance_cm) or distance_cm <= 0:
-            raise ValueError("Measured travel must be a positive number of centimetres.")
-        if not math.isfinite(track_cm) or track_cm <= 0:
-            raise ValueError("Wheel-center spacing must be a positive number of centimetres.")
-        speed_mm_s = distance_cm * 10.0 / (hardware_calibration_elapsed_ms / 1000.0)
-        track_mm = track_cm * 10.0
+        drive_ms = int(hardware_setup_drive_ms_var.get())
+        pivot_ms = int(hardware_setup_pivot_ms_var.get())
+        if not 100 <= drive_ms <= MAX_MOTOR_TEST_DURATION_MS:
+            raise ValueError("1-ft drive runtime must be between 100 and %d ms." %
+                             MAX_MOTOR_TEST_DURATION_MS)
+        if not 100 <= pivot_ms <= MAX_MOTOR_TEST_DURATION_MS:
+            raise ValueError("90-degree pivot runtime must be between 100 and %d ms." %
+                             MAX_MOTOR_TEST_DURATION_MS)
+        speed_mm_s = 304.8 * 1000.0 / drive_ms
+        turn_rate_deg_s = 90000.0 / pivot_ms
+        track_mm = 2.0 * speed_mm_s * 180.0 / (math.pi * turn_rate_deg_s)
         if not 30 <= track_mm <= 1000:
-            raise ValueError("Wheel-center spacing must be between 3 and 100 cm.")
-        turn_rate_deg_s = (2.0 * speed_mm_s / track_mm) * (180.0 / math.pi)
+            raise ValueError("Combined timing produces an invalid equivalent track width.")
         if speed_mm_s > 3000 or turn_rate_deg_s > 720:
-            raise ValueError("Result is outside the allowed calibration range; recheck units and measurements.")
+            raise ValueError("Timing is outside allowed motion limits; use at least 102 ms per foot and 125 ms per 90 degrees.")
     except (TypeError, ValueError) as error:
         hardware_setup_status.set("Calibration input error: %s" % error)
         return
 
     if not messagebox.askyesno(
             "Confirm robot start pose",
-            "The calibration moved the robot. Return it to the desktop map's marked start "
-            "position and heading, then confirm. The app will set that pose on the robot.",
+            "Return the robot to the desktop map's marked start position and heading, "
+            "then confirm before applying these timing settings.",
             parent=hardware_setup_window):
         return
+    if not apply_hardware_pid_settings():
+        return
+    manual_timing_settings["drive_ms"] = drive_ms
+    manual_timing_settings["pivot_ms"] = pivot_ms
     token = "PCFG%04d" % next_calibration_id
     start_heading = math.degrees(robot_heading) % 360.0
     command = "PATH_CONFIG|%s|%.3f|%.3f|%d|%.4f|%.4f|%.2f" % (
@@ -2002,14 +2064,14 @@ def apply_drive_calibration():
         robot_column, robot_row, start_heading,
     )
     if not send_esp32_line(command):
-        hardware_setup_status.set("Could not send the measured calibration to the robot.")
+        hardware_setup_status.set("Could not send the timing settings to the robot.")
         return
     hardware_calibration_config_token = token
     hardware_setup_stage = "configuring"
     hardware_radio_ready = False
     hardware_setup_status.set(
-        "Measured %.1f mm/s; estimated turn rate %.1f deg/s. Waiting for robot to accept configuration." % (
-            speed_mm_s, turn_rate_deg_s))
+        "Applying 1-ft=%d ms and 90-degree=%d ms (%.1f mm/s, %.1f deg/s)." % (
+            drive_ms, pivot_ms, speed_mm_s, turn_rate_deg_s))
     update_hardware_setup_controls()
 
     def config_timeout(expected_token):
@@ -2028,7 +2090,9 @@ def begin_hardware_search():
     """Begin a planned hardware mission after both links and calibration pass."""
     global run_mode, paused
     if not hardware_radio_ready or hardware_setup_stage != "ready":
-        hardware_setup_status.set("Complete both connection checks and calibration before starting.")
+        hardware_setup_status.set("Complete connection checks and apply timing settings before starting.")
+        return
+    if not apply_hardware_pid_settings():
         return
     if (run_mode is not None and run_mode != "hardware"
             and (grid.order or abs(robot_row - 0.5) > 1e-6
@@ -2082,7 +2146,7 @@ def toggle_serial_connection():
         return
 
     port_choice = serial_port_choice.get().strip()
-    port = serial_port_map.get(port_choice, port_choice.split(" —", 1)[0])
+    port = serial_port_map.get(port_choice, port_choice.split(" â€”", 1)[0])
     if not port:
         refresh_serial_ports()
         serial_status_text.set("Select the ESP32 COM port first")
@@ -2093,7 +2157,7 @@ def toggle_serial_connection():
         hardware_radio_ready = False
         hardware_setup_radio_verified = False
         serial_connect_button.configure(text="Disconnect")
-        serial_status_text.set("Connected to %s; waiting for board…" % port)
+        serial_status_text.set("Connected to %s; waiting for boardâ€¦" % port)
         if hardware_setup_status is not None:
             hardware_setup_status.set("USB port opened; waiting for the matching PONG token.")
         append_serial_log("Opening %s" % port)
@@ -2116,7 +2180,7 @@ def send_connection_ping():
     pending_ping_tokens.add(token)
     message = make_ping_message(token)
     if send_esp32_line(message):
-        serial_status_text.set("Connected; checking USB communication…")
+        serial_status_text.set("Connected; checking USB communicationâ€¦")
 
         def usb_ping_timeout():
             if token in pending_ping_tokens:
@@ -2189,7 +2253,7 @@ def start_selected_mode():
     paused = True
     hardware_radio_ready = False
     pause_button.configure(text="Robot controlled", state="disabled")
-    run_mode_button.configure(text="Checking links…", state="disabled")
+    run_mode_button.configure(text="Checking linksâ€¦", state="disabled")
     if esp32_link is None:
         hardware_preflight_stage = "usb"
         run_mode_button.configure(text="Start", state="normal")
@@ -2199,7 +2263,7 @@ def start_selected_mode():
         return
     if not usb_link_ready:
         hardware_preflight_stage = "usb"
-        run_mode_button.configure(text="Waiting for USB PONG…", state="normal")
+        run_mode_button.configure(text="Waiting for USB PONGâ€¦", state="normal")
         serial_status_text.set("Robot mode selected. Waiting for matching USB PING/PONG.")
         if not pending_ping_tokens:
             send_connection_ping()
@@ -2243,7 +2307,7 @@ def request_robot_path_preflight():
         hardware_preflight_stage = None
         run_mode_button.configure(text="Start robot mode", state="normal")
         return
-    run_mode_button.configure(text="Checking robot radio…", state="disabled")
+    run_mode_button.configure(text="Checking robot radioâ€¦", state="disabled")
     serial_status_text.set("USB link passed; waiting for the robot ESP32 radio reply.")
 
     def radio_preflight_timeout():
@@ -2272,7 +2336,7 @@ def request_local_control_mode():
         hardware_preflight_stage = None
         run_mode_button.configure(text="Retry local test", state="normal")
         return
-    run_mode_button.configure(text="Loading local motor driver…", state="disabled")
+    run_mode_button.configure(text="Loading local motor driverâ€¦", state="disabled")
     serial_status_text.set("Waiting for the control board to confirm LOCAL PATH TEST mode.")
 
     def local_mode_timeout():
@@ -2556,7 +2620,7 @@ def handle_robot_radio_event(line):
     global hardware_waiting_sequence, hardware_waiting_ready, hardware_waiting_tile_done
     global hardware_setup_radio_token, hardware_setup_radio_verified, hardware_setup_stage
     global hardware_setup_clear_recheck_sent
-    global hardware_calibration_elapsed_ms, hardware_calibration_token
+    global hardware_calibration_token, hardware_calibration_kind
     global hardware_calibration_config_token
     global hardware_imu_streaming
     fields = line.split("|", 2)
@@ -2762,8 +2826,8 @@ def handle_robot_radio_event(line):
             if hardware_radio_ready:
                 hardware_setup_stage = "ready"
                 hardware_setup_status.set(
-                    "USB and robot radio are verified. Boot defaults are %.3f mm/s drive, %.3f mm track, 75%% PWM, start pose (0.5, 0.5, 0 deg). Recalibrate if hardware or floor conditions change." % (
-                        DEFAULT_DRIVE_SPEED_MM_S, DEFAULT_TRACK_WIDTH_MM))
+                    "USB and robot radio verified. Defaults are about %d ms/ft and %d ms/90 degrees at 75%% PWM. Choose PID or manual timing, then apply if you change the values." % (
+                        DEFAULT_ONE_FOOT_DRIVE_MS, DEFAULT_NINETY_DEG_PIVOT_MS))
             elif path_status == "PATH_BLOCKED_OBSTACLE":
                 hardware_setup_stage = "radio_error"
                 hardware_setup_status.set(
@@ -2809,7 +2873,7 @@ def handle_robot_radio_event(line):
                         pose_matches = False
                 hardware_radio_ready = path_status == "PATH_READY" and pose_matches
                 if hardware_radio_ready:
-                    run_mode_button.configure(text="Robot connected; starting tile…", state="disabled")
+                    run_mode_button.configure(text="Robot connected; starting tileâ€¦", state="disabled")
                     serial_status_text.set(message + " Starting the first tile mission.")
                     start_hardware_path()
                 elif path_status == "PATH_READY" and not pose_matches:
@@ -2849,16 +2913,13 @@ def handle_robot_radio_event(line):
         detail = robot_fields[2] if len(robot_fields) >= 3 else ""
         if token == hardware_calibration_token:
             if kind == "MOTOR_TEST_DONE":
-                try:
-                    hardware_calibration_elapsed_ms = int(detail)
-                    if hardware_calibration_elapsed_ms <= 0:
-                        raise ValueError("non-positive elapsed time")
-                    hardware_setup_stage = "measure"
+                hardware_setup_stage = "measure"
+                if hardware_calibration_kind == "drive":
                     hardware_setup_status.set(
-                        "Pulse completed in %d ms. Measure the same front point's straight-line travel, enter it with wheel-center spacing, then apply." % hardware_calibration_elapsed_ms)
-                except ValueError:
-                    hardware_setup_stage = "pulse_error"
-                    hardware_setup_status.set("Robot returned an invalid calibration elapsed time.")
+                        "Drive pulse ran for %s ms. Measure front-point travel; adjust the runtime until it is 1 ft, then apply." % detail)
+                else:
+                    hardware_setup_status.set(
+                        "Pivot pulse ran for %s ms. Measure the angle; adjust the runtime until it is 90 degrees, then apply." % detail)
             else:
                 hardware_setup_stage = "pulse_error"
                 hardware_setup_status.set("Calibration pulse failed: %s" % detail)
@@ -2882,8 +2943,8 @@ def handle_robot_radio_event(line):
             append_serial_log("Ignored unmatched PATH_CONFIGURED: " + fields[2])
             return
         hardware_calibration_config_token = None
-        append_serial_log("Robot accepted measured speed, track width, PWM, and start pose")
-        hardware_setup_status.set("Robot accepted the calibration. Verifying calibrated path and start pose.")
+        append_serial_log("Robot accepted 1-ft/90-degree timing, PID mode, PWM, and start pose")
+        hardware_setup_status.set("Robot accepted the timing and PID settings. Verifying path and start pose.")
         request_hardware_setup_radio("validate")
         return
     if kind == "PATH_CONFIG_ERR":
@@ -3038,7 +3099,7 @@ def start_hardware_path():
         text="STOP local test" if is_local_test else "STOP robot path", state="normal"
     )
     run_mode_button.configure(
-        text="Pulsing test motors…" if is_local_test else "Robot executing",
+        text="Pulsing test motorsâ€¦" if is_local_test else "Robot executing",
         state="disabled",
     )
     redraw()
@@ -3504,7 +3565,7 @@ def open_robot_control():
     test_frame.grid(row=5, column=0, padx=10, pady=4, sticky="ew")
     ttk.Label(
         test_frame,
-        text="PING/PONG verifies the computer ↔ main-control ESP32 USB link.",
+        text="PING/PONG verifies the computer â†” main-control ESP32 USB link.",
     ).grid(row=0, column=0, sticky="w")
 
     def send_usb_ping():
@@ -3515,7 +3576,7 @@ def open_robot_control():
             pending_ping_tokens.add(token)
             message = make_ping_message(token)
             if send_esp32_line(message):
-                serial_status_text.set("PING sent; waiting for PONG…")
+                serial_status_text.set("PING sent; waiting for PONGâ€¦")
         except Exception as error:
             messagebox.showerror("Communication test", str(error), parent=control_window)
 
@@ -3577,9 +3638,9 @@ def choose_startup_mode():
               wraplength=360).grid(row=1, column=0, sticky="w", pady=(0, 10))
     selection = tk.StringVar(value="")
     choices = (
-        ("Simulation", "Simulation — move the robot on the computer only"),
-        ("Robot hardware (ESP-NOW)", "Robot hardware — connect both ESP32 boards"),
-        ("Control-board test (local)", "Control-board test — use the USB board's motor outputs"),
+        ("Simulation", "Simulation â€” move the robot on the computer only"),
+        ("Robot hardware (ESP-NOW)", "Robot hardware â€” connect both ESP32 boards"),
+        ("Control-board test (local)", "Control-board test â€” use the USB board's motor outputs"),
     )
     for row, (value, label) in enumerate(choices, start=2):
         ttk.Radiobutton(body, text=label, variable=selection, value=value).grid(
@@ -3641,4 +3702,3 @@ window.after(0, choose_startup_mode)
 # mainloop() is Tkinter's event loop. It keeps the app open and processes input,
 # redraw requests, and scheduled after() callbacks until the window is closed.
 window.mainloop()
-

@@ -2,13 +2,16 @@
 
 MAX_MOTOR_TEST_DUTY_U16 = 49151  # 75% of the MicroPython 0..65535 range.
 MIN_MOTOR_TEST_DURATION_MS = 100
-MAX_MOTOR_TEST_DURATION_MS = 1500
+MAX_MOTOR_TEST_DURATION_MS = 3000
 
 # Last measured robot calibration, used as the boot default until an operator
 # replaces it with a new PATH_CONFIG measurement.
 DEFAULT_DRIVE_SPEED_MM_S = 192.120
 DEFAULT_TRACK_WIDTH_MM = 185.980
 DEFAULT_PATH_DUTY_U16 = 49151
+# Approximate manual runtimes implied by the boot speed/track values.
+DEFAULT_ONE_FOOT_DRIVE_MS = 1587
+DEFAULT_NINETY_DEG_PIVOT_MS = 760
 DEFAULT_START_X_FT = 0.5
 DEFAULT_START_Y_FT = 0.5
 DEFAULT_START_HEADING_DEGREES = 0.0
@@ -35,7 +38,7 @@ def make_motor_test_message(test_id, direction_a, direction_b, duty_u16, duratio
     if not 1 <= duty_u16 <= MAX_MOTOR_TEST_DUTY_U16:
         raise ValueError("duty must be between 1 and 49151 (75% cap)")
     if not MIN_MOTOR_TEST_DURATION_MS <= duration_ms <= MAX_MOTOR_TEST_DURATION_MS:
-        raise ValueError("duration must be between 100 and 1500 ms")
+        raise ValueError("duration must be between 100 and 3000 ms")
     return "MOTOR_TEST|%s|%d|%d|%d|%d" % (
         test_id, direction_a, direction_b, duty_u16, duration_ms
     )
